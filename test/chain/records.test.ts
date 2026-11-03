@@ -12,7 +12,7 @@ describe("/api/records against Tiramisu", () => {
     it(`matches the SDK for ${examId}, with a time for every block`, async () => {
       const res = await records(new Request(`http://localhost/api/records?exam=${examId}`))
       expect(res.status).toBe(200)
-      expect(res.headers.get("cache-control")).toContain("s-maxage=2")
+      expect(res.headers.get("cache-control")).toContain("s-maxage=10")
       const raw = await res.json()
       const fast = recordsFromRaw(raw)
       expect(same(fast)).toBe(same(await examRecords(client, examId)))

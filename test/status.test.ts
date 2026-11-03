@@ -20,7 +20,7 @@ describe("/api/status", () => {
     const res = await get("DSPSC-PRE26-10170937")
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ version: "3:42" })
-    expect(res.headers.get("cache-control")).toContain("s-maxage=2")
+    expect(res.headers.get("cache-control")).toContain("s-maxage=10")
     expect(JSON.parse((fetch.mock.calls[0] as unknown as [string, { body: string }])[1].body).params[0]).toBe("project = str('mohar-v1') AND exam_id = str('DSPSC-PRE26-10170937')")
   })
 

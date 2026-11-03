@@ -127,6 +127,8 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
   }, [exam, sealed, reveals.length, revealMs, witnesses, times, deadlineMs, paper])
 
   const known = useRef(new Set<string>())
+  // set while the page polls /api/status near the bell; socket events then don't trigger reads of their own
+  const polling = useRef(false)
   useEffect(() => {
     known.current = new Set([...(exam?.sets ?? []), ...reveals, ...witnesses].map((r) => r.key.toLowerCase()))
   }, [exam, reveals, witnesses])
@@ -136,13 +138,13 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
     let unwatch: (() => void) | undefined
     let last = 0
     const refetch = (ms: number) => {
-      if (pending || document.visibilityState !== "visible") return
+      if (pending || polling.current || document.visibilityState !== "visible") return
       const wait = Math.max(ms, last + 15_000 - Date.now())
       pending = setTimeout(() => {
         pending = undefined
         last = Date.now()
-        // viewers woken by the same event share one fresh copy per 2s window
-        load(`e${Math.floor(Date.now() / 2000)}`)
+        // viewers woken by the same event share one fresh copy per 10s window
+        load(`e${Math.floor(Date.now() / 10_000)}`)
       }, wait)
     }
     let unwatchBlocks: (() => void) | undefined
@@ -184,8 +186,8 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
 
   // Around the bell the 15s live throttle is too slow for a room watching a reveal, and the keyless socket is
   // shared by everyone on the venue's IP. So from shortly before the start until the paper is out (a talk can
-  // reveal hours after the bell), poll the 2s-cached /api/status and reload the exam as soon as its version
-  // changes: hundreds of phones, about one Arkiv query every two seconds.
+  // reveal hours after the bell), poll the 10s-cached /api/status and reload the exam as soon as its version
+  // changes: hundreds of phones, about six Arkiv queries a minute, which even the keyless budget can carry.
   const opensAtMs = exam?.opensAtMs
   const revealed = reveals.length > 0
   useEffect(() => {
@@ -195,7 +197,8 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
     let timer: ReturnType<typeof setTimeout>
     let stopped = false
     const tick = async () => {
-      if (document.visibilityState === "visible" && nearBell()) {
+      polling.current = nearBell()
+      if (document.visibilityState === "visible" && polling.current) {
         const v = await examVersion(examId).catch(() => undefined)
         if (v && last && v !== last) load(v)
         if (v) last = v
@@ -205,6 +208,7 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
     timer = setTimeout(tick, 0)
     return () => {
       stopped = true
+      polling.current = false
       clearTimeout(timer)
     }
   }, [opensAtMs, revealed, examId, load])

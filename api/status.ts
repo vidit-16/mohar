@@ -1,7 +1,7 @@
 // A cheap "has anything changed?" signal for one exam: how many records it has and the newest block among them.
-// The CDN caches it for 2 seconds, so a whole room of phones polling it costs Arkiv about one query every 2s,
-// and each page reloads the exam the moment the signal changes. It says nothing about trust; the page still
-// decides what counts from the records themselves.
+// The CDN caches it for 10 seconds, so a whole room of phones polling it costs Arkiv about six queries a minute
+// (which the keyless budget can carry through a talk), and each page reloads the exam the moment the signal
+// changes. It says nothing about trust; the page still decides what counts from the records themselves.
 import { arkiv } from "./_arkiv.js"
 
 export const EXAM_ID = /^[A-Za-z0-9._-]{1,120}$/
@@ -23,6 +23,6 @@ export async function GET(req: Request) {
   const latest = rows.reduce((m, r) => (BigInt(r.createdAt) > m ? BigInt(r.createdAt) : m), 0n)
   return Response.json(
     { version: `${rows.length}:${latest}` },
-    { headers: { "cache-control": "public, max-age=0, s-maxage=2, stale-while-revalidate=2", "vercel-cdn-cache-control": "max-age=2" } },
+    { headers: { "cache-control": "public, max-age=0, s-maxage=10, stale-while-revalidate=5", "vercel-cdn-cache-control": "max-age=10" } },
   )
 }

@@ -1,7 +1,7 @@
-// Every record of one exam and the time of every block they landed in, in one response the CDN keeps for 2 seconds.
+// Every record of one exam and the time of every block they landed in, in one response the CDN keeps for 10 seconds.
 // A page then needs one fast request instead of a query plus a lookup per block, and a room of phones costs Arkiv
-// about one query every 2s. It is only a faster read of the same public records: the page decides trust itself,
-// and falls back to reading Arkiv directly if this is down.
+// about six queries a minute, even without an access key. It is only a faster read of the same public records: the
+// page decides trust itself, and falls back to reading Arkiv directly if this is down.
 import { arkiv } from "./_arkiv.js"
 import { EXAM_ID } from "./status.js"
 
@@ -33,8 +33,8 @@ export async function GET(req: Request) {
       { data, cursor: q.result.cursor ?? null, times },
       {
         headers: {
-          "cache-control": "public, max-age=0, s-maxage=2, stale-while-revalidate=2",
-          "vercel-cdn-cache-control": "max-age=2",
+          "cache-control": "public, max-age=0, s-maxage=10, stale-while-revalidate=5",
+          "vercel-cdn-cache-control": "max-age=10",
           // how long Arkiv took, to tell the network apart from the chain when a page feels slow
           "server-timing": `arkiv;dur=${Date.now() - t0}`,
         },
