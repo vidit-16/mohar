@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronRight, CircleX, Fingerprint } from "lucide-react"
+import { ArrowLeft, ChevronRight, CircleX, FileDown, Fingerprint } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import type { Address, Hex } from "viem"
 import { useChain, useNow } from "../hooks/useChain"
@@ -7,7 +7,8 @@ import type { IssuerSource } from "../hooks/useIssuer"
 import { useT } from "../i18n"
 import { BURN, pastedPaper, QUERIES, sameAddr, type WitnessPayload } from "../lib/mohar"
 import { EvidenceDrawer, KeepAlive } from "./EvidenceDrawer"
-import { fmtDateTime, fmtDuration, fmtRelative, fmtTime, RPC, shownTitle } from "./format"
+import { EXPLORER, fmtDateTime, fmtDuration, fmtRelative, fmtTime, RPC, shownTitle } from "./format"
+import { packHtml } from "../lib/pack"
 import { LacSeal } from "./brand"
 import { CopyButton, Empty, Mono, Skeleton, Stat, Tag } from "./primitives"
 import { Timeline } from "./Timeline"
@@ -119,6 +120,16 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
       </>
     )
 
+  // one self-checking HTML file with every record and verdict of this exam, built on this device
+  const downloadPack = () => {
+    const html = packHtml({ exam, issuer, issuerName, reveals: x.reveals, witnesses: x.witnesses, times: x.times, verdicts: x.verdicts, deadlineMs: x.deadlineMs, pasted: sealed ? [] : pasted, partial: !!x.cursor, madeAtMs: Date.now(), site: "https://mohar.live", explorer: EXPLORER, rpc: RPC })
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }))
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `mohar-evidence-${exam.examId.replace(/[^A-Za-z0-9._-]+/g, "_")}.html`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(url), 10_000)
+  }
   const timeStr = fmtDateTime(exam.opensAtMs)
   // until every witness has a verdict, saying "nobody leaked it" could be wrong, so say we are still checking
   const judging = x.hasPaper && rows.some((r) => !r.v)
@@ -183,6 +194,11 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
             <span className="switch-ui" aria-hidden />
             {t("exam.tech")}
           </label>
+          {opened && (x.witnesses.length > 0 || x.hasPaper) && (
+            <button className="btn btn-secondary btn-lg" onClick={downloadPack} disabled={rows.some((r) => !r.v)} title={t("exam.packHint")} data-testid="evidence-pack">
+              <FileDown size={18} /> {t("exam.pack")}
+            </button>
+          )}
           <button className={`btn ${opened ? "btn-secondary" : "btn-primary"} btn-lg`} onClick={() => setWitnessOpen(true)} data-tour="witness-btn">
             <Fingerprint size={18} /> {t("exam.witness")}
           </button>
