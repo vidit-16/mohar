@@ -16,6 +16,8 @@ import {
   liveClient,
   openExamFrom,
   openReveals,
+  openCustody,
+  type Handoff,
   type PaperQuestion,
   type Row,
   sameAddr,
@@ -33,18 +35,23 @@ export type LiveState = "connecting" | "live" | "down"
 const recent = new Map<string, Records>()
 const knownTimes = (r?: Records) =>
   new Map(
-    [...(r?.commits ?? []), ...(r?.reveals ?? []), ...(r?.entries ?? []), ...(r?.witnesses ?? [])]
+    [...(r?.commits ?? []), ...(r?.reveals ?? []), ...(r?.entries ?? []), ...(r?.witnesses ?? []), ...(r?.keys ?? []), ...(r?.custody ?? [])]
       .map((x) => [x.createdAt, knownBlockTime(x.createdAt)] as const)
       .filter((p): p is readonly [bigint, number] => p[1] !== undefined),
   )
 const examOf = (r: Records, issuer: Address) => groupExams(r.commits, issuer)[0] ?? openExamFrom(r.entries)
 const revealsOf = (r: Records, issuer: Address) => r.reveals.filter((x) => sameAddr(x.creator, issuer))
+// answer keys and custody entries count only when the exam body's own wallet wrote them
+const keysOf = (r: Records, issuer: Address) => r.keys.filter((x) => sameAddr(x.creator, issuer))
+const custodyOf = (r: Records, issuer: Address) => openCustody(r.custody.filter((x) => sameAddr(x.creator, issuer)), r.custodyReveals.filter((x) => sameAddr(x.creator, issuer)))
 
 export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]) {
   const seed = recent.get(examId) ?? rememberedRecords(examId)
   const [exam, setExam] = useState<Exam | null | undefined>(() => seed && examOf(seed, issuer))
   const [reveals, setReveals] = useState<Row[]>(() => (seed ? revealsOf(seed, issuer) : []))
   const [witnesses, setWitnesses] = useState<Row[]>(() => seed?.witnesses ?? [])
+  const [keys, setKeys] = useState<Row[]>(() => (seed ? keysOf(seed, issuer) : []))
+  const [custody, setCustody] = useState<Handoff[]>(() => (seed ? custodyOf(seed, issuer) : []))
   const [cursor, setCursor] = useState<string | undefined>(() => seed?.next)
   const [error, setError] = useState<string>()
   const [times, setTimes] = useState<Map<bigint, number>>(() => knownTimes(seed))
@@ -59,6 +66,8 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
       setExam(examOf(r, issuer))
       setReveals(revealsOf(r, issuer))
       setWitnesses(r.witnesses)
+      setKeys(keysOf(r, issuer))
+      setCustody(custodyOf(r, issuer))
       setCursor(r.next)
       setError(undefined)
     },
@@ -96,7 +105,7 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
   }, [cursor, examId])
 
   useEffect(() => {
-    const blocks = [...(exam?.sets ?? []), ...(exam?.forged ?? []), ...(exam?.conflicts ?? []), ...reveals, ...witnesses].map((r) => r.createdAt)
+    const blocks = [...(exam?.sets ?? []), ...(exam?.forged ?? []), ...(exam?.conflicts ?? []), ...reveals, ...witnesses, ...keys, ...custody.map((h) => h.row)].map((r) => r.createdAt)
     const missing = [...new Set(blocks)].filter((b) => !times.has(b))
     if (missing.length === 0) return
     let stop = false
@@ -106,10 +115,10 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
     return () => {
       stop = true
     }
-  }, [exam, reveals, witnesses, times])
+  }, [exam, reveals, witnesses, keys, custody, times])
 
   const sealed = exam?.kind === "sealed"
-  const paper = useMemo(() => (sealed ? (exam && reveals.length ? openReveals(exam.sets, reveals) : []) : pasted), [sealed, exam, reveals, pasted])
+  const paper = useMemo(() => (sealed ? (exam && reveals.length ? openReveals(exam.sets, reveals, keys) : []) : pasted), [sealed, exam, reveals, keys, pasted])
   // a big paper can be revealed over several transactions; the earliest one is when the paper was out
   const firstReveal = reveals.reduce<Row | undefined>((a, r) => (!a || r.createdAt < a.createdAt ? r : a), undefined)
   const revealMs = sealed && firstReveal ? times.get(firstReveal.createdAt) : undefined
@@ -227,5 +236,5 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
   }, [witnesses, exam])
 
   const status = error && exam === undefined ? "error" : exam === undefined ? "loading" : exam === null ? "missing" : "ready"
-  return { status, error, exam, reveals, witnesses, paper, hasPaper, verdicts, times, revealMs, deadlineMs, cursor, loadMore, loadingMore, reload: () => load(`r${Date.now()}`), live, feed } as const
+  return { status, error, exam, reveals, witnesses, keys, custody, paper, hasPaper, verdicts, times, revealMs, deadlineMs, cursor, loadMore, loadingMore, reload: () => load(`r${Date.now()}`), live, feed } as const
 }

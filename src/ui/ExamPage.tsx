@@ -5,7 +5,7 @@ import { useChain, useNow } from "../hooks/useChain"
 import { useExam } from "../hooks/useExam"
 import type { IssuerSource } from "../hooks/useIssuer"
 import { useT } from "../i18n"
-import { BURN, pastedPaper, QUERIES, sameAddr, type WitnessPayload } from "../lib/mohar"
+import { BURN, narrowCustody, pastedPaper, QUERIES, sameAddr, sourceOf, uniqueQuestions, type WitnessPayload } from "../lib/mohar"
 import { EvidenceDrawer, KeepAlive } from "./EvidenceDrawer"
 import { EXPLORER, fmtDateTime, fmtDuration, fmtRelative, fmtTime, RPC, shownTitle } from "./format"
 import { packHtml } from "../lib/pack"
@@ -130,6 +130,18 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
     a.click()
     setTimeout(() => URL.revokeObjectURL(url), 10_000)
   }
+  // chain of custody: who could have been the source of the earliest report that held the paper
+  const firstHit = [...leaks, ...caught].map((r) => r.v!).sort((a, b) => a.witnessedAtMs - b.witnessedAtMs)[0]
+  const hitSources = firstHit ? sourceOf(firstHit, x.paper) : []
+  const sourceSets = hitSources.map((s) => s.set)
+  const custodyOpen = x.custody.some((h) => h.sealed)
+  const suspects = firstHit && custodyOpen ? narrowCustody(x.custody, (row) => x.times.get(row.createdAt), firstHit.witnessedAtMs, sourceSets) : []
+  const possible = suspects.filter((s) => s.state === "possible").length
+  // the answer key: sealed with the paper, published later, and every published answer checked against its seal
+  const keyed = x.paper.filter((q) => q.keySealed)
+  const answered = keyed.filter((q) => q.answer)
+  const keyChanged = answered.filter((q) => !q.answer!.sealed).length
+  const keyNote = !keyed.length ? "" : !answered.length ? t("exam.keyWaiting", { n: keyed.length }) : keyChanged ? t("exam.keyChanged", { n: keyChanged, total: answered.length }) : t("exam.keyOk", { n: answered.length })
   const timeStr = fmtDateTime(exam.opensAtMs)
   // until every witness has a verdict, saying "nobody leaked it" could be wrong, so say we are still checking
   const judging = x.hasPaper && rows.some((r) => !r.v)
@@ -141,7 +153,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
         : judging && !firstLeak
           ? t("mean.judging")
           : firstLeak?.v
-          ? t("mean.leak", { n: firstLeak.v.matches.length, t: fmtDuration(firstLeak.v.deadlineMs - firstLeak.v.witnessedAtMs) })
+          ? t("mean.leak", { n: uniqueQuestions(firstLeak.v.matches), t: fmtDuration(firstLeak.v.deadlineMs - firstLeak.v.witnessedAtMs) })
           : caught.length
             ? t("mean.caught", { n: caught.length })
             : t("mean.clean")
@@ -381,7 +393,9 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
                   <li key={s.key}>
                     <div className="set-top">
                       <b>Set {String(s.attrs.set_code)}</b>
-                      <span className="muted small">{String(s.attrs.n_q)} Q</span>
+                      <span className="muted small">
+                        {String(s.attrs.n_q)} Q{s.attrs.n_key ? ` · ${t("exam.keySealed")}` : ""}
+                      </span>
                       <span className="grow" />
                       <Tag tone={sameAddr(s.owner, BURN) ? "good" : "warn"}>{t("exam.undeletable")}</Tag>
                     </div>
@@ -475,6 +489,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
               <span className="tech-only"> · #{String(firstRevealBlock)}</span>
             </span>
           </div>
+          {keyNote && <p className={`small ${keyChanged ? "bad" : "muted"}`} data-testid="key-note">{keyNote}</p>}
           <div className="paper">
             {paperRows.map(({ q, hits }, i) => {
               return (
@@ -482,7 +497,16 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
                   <span className="pq-n">
                     {q.set}-Q{q.index}
                   </span>
-                  <span className="grow">{q.text}</span>
+                  <span className="grow">
+                    {q.text}
+                    {q.answer && (
+                      <span className="pq-ans">
+                        {t("exam.answer")} <b>{q.answer.text}</b>
+                      </span>
+                    )}
+                  </span>
+                  {q.label && <Tag>{q.label}</Tag>}
+                  {q.answer && <Tag tone={q.answer.sealed ? "good" : "danger"}>{q.answer.sealed ? t("exam.answerSealed") : t("exam.answerChanged")}</Tag>}
                   {q.withdrawn && <Tag tone="warn">{t("exam.withdrawn")}</Tag>}
                   {hits > 0 && (
                     <Tag tone="danger">
@@ -499,6 +523,40 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
               {t("exam.paperAll", { n: x.paper.length })}
             </button>
           )}
+        </section>
+      )}
+
+      {sealed && x.custody.length > 0 && (
+        <section className="card" data-testid="custody">
+          <div className="card-head">
+            <h2>{t("cust.title")}</h2>
+            <span className="muted small">{custodyOpen ? t("cust.opened") : t("cust.sealed", { n: x.custody.length })}</span>
+          </div>
+          {suspects.length > 0 && (
+            <p className="small">
+              <b>{t("cust.narrow", { n: possible, total: suspects.length })}</b> {t("cust.limit")}
+            </p>
+          )}
+          <div className="paper">
+            {x.custody.map((h) => {
+              const at = x.times.get(h.row.createdAt)
+              const s = suspects.find((v) => v.step === h.step)
+              return (
+                <div key={h.step} className={`pq ${s?.state === "possible" ? "hit" : ""}`}>
+                  <span className="pq-n">{h.step}</span>
+                  <span className="grow">
+                    {h.sealed ? h.holder : custodyOpen ? t("cust.bad") : t("cust.hidden")}
+                    <span className="pq-ans">
+                      {at ? fmtDateTime(at) : "…"}
+                      {h.sealed && ` · ${h.sets!.join(", ")}`}
+                      <span className="tech-only"> · #{String(h.row.createdAt)}</span>
+                    </span>
+                  </span>
+                  {s && <Tag tone={s.state === "possible" ? "danger" : s.state === "unverified" ? "warn" : "good"}>{t(`cust.${s.state}`)}</Tag>}
+                </div>
+              )
+            })}
+          </div>
         </section>
       )}
 
@@ -547,6 +605,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
         row={pickedRow?.w}
         verdict={pickedRow?.v}
         hasPaper={x.hasPaper}
+        sources={pickedRow?.v ? sourceOf(pickedRow.v, x.paper) : undefined}
         examTitle={shownTitle(exam.title, opened)}
         msLeft={pickedRow ? msUntilBlock(pickedRow.w.expiresAt) : NaN}
         onClose={() => {

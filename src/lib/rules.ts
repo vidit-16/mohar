@@ -1,7 +1,9 @@
 import type { Address, Hex } from "viem"
-import { commitHash, nearPrints, questionHash, shortHash, splitQuestions, unpackNear } from "./hash"
+import { commitHash, custodyCommit, keyCommit, nearPrints, questionHash, shortHash, splitQuestions, unpackNear } from "./hash"
 
-export type CommitPayload = { v: 1; title: string; commits: Hex[] }
+// keys: one seal per answer, in question order, when the exam body sealed its answer key with the paper
+export type CommitPayload = { v: 1; title: string; commits: Hex[]; keys?: Hex[] }
+export type KeyRevealPayload = { v: 1; salts: Hex[]; answers: string[] }
 export type RevealPayload = { v: 1; salts: Hex[]; questions: string[] }
 // near: short fingerprints of each question with one word left out (see nearPrints), packed into one string
 export type WitnessPayload = { v: 1; hashes: Hex[]; near?: string }
@@ -10,9 +12,22 @@ export type OpenExamPayload = { v: 1; title: string; notice?: string }
 // main: printed for the exam. backup: sealed alongside it, used only if the main paper is reported before the bell.
 // The role stays in the private salts file; the chain only learns which sets were withdrawn, at the reveal.
 export type SetRole = "main" | "backup"
-export type PaperSet = { code: string; questions: string[]; role?: SetRole }
+// of + label: this set is another set's paper in a different version (a language, or a region's copy with a few
+// marker questions changed). Like the role, both stay in the private salts file until the reveal.
+// answers: the answer key, one per question, sealed alongside the paper.
+export type PaperSet = { code: string; questions: string[]; role?: SetRole; of?: string; label?: string; answers?: string[] }
 export type ExamSpec = { examId: string; title: string; shift: number; opensAtMs: number; sets: PaperSet[] }
-export type SealSecrets = { examId: string; sets: { code: string; salts: Hex[]; questions: string[]; role?: SetRole }[] }
+// One handoff of the paper: a role or office (never a person's name), and the sets it received. It is sealed when
+// it happens, so its time is the block's, and opened with the paper.
+export type CustodyEntry = { step: number; salt: Hex; holder: string; sets: string[] }
+export type CustodyPayload = { v: 1; commit: Hex }
+export type CustodyRevealPayload = { v: 1; entries: CustodyEntry[] }
+
+export type SealSecrets = {
+  examId: string
+  custody?: CustodyEntry[]
+  sets: { code: string; salts: Hex[]; questions: string[]; role?: SetRole; of?: string; label?: string; answers?: string[]; keySalts?: Hex[] }[]
+}
 
 export type Row = {
   key: Hex
@@ -85,15 +100,39 @@ export function openExamFrom(entries: Row[]): Exam | null {
 }
 
 // withdrawn: the exam body revealed this set as one it did not use (a backup, or a main paper pulled after a report)
-export type PaperQuestion = { set: string; index: number; text: string; hash: Hex; sealed: boolean; withdrawn?: true }
+// of/label: the set is a version of set `of` (see PaperSet). keySealed: an answer was sealed for this question.
+// answer: the answer the exam body later published, and whether it is the one it sealed.
+export type PaperQuestion = {
+  set: string
+  index: number
+  text: string
+  hash: Hex
+  sealed: boolean
+  withdrawn?: true
+  of?: string
+  label?: string
+  keySealed?: true
+  answer?: { text: string; sealed: boolean }
+}
 
-export function openReveals(commits: Row[], reveals: Row[]): PaperQuestion[] {
+/** The same question in every version of a paper shares this id, so it is counted once. */
+export const questionId = (q: { set: string; index: number; of?: string }) => `${q.of ?? q.set}#${q.index}`
+export const uniqueQuestions = <T extends { set: string; index: number; of?: string }>(qs: T[]) => new Set(qs.map(questionId)).size
+
+// keyReveals: the published answer keys. If a set has several (a revised key), the latest is shown, and every answer
+// in it is still checked against the one seal made before the exam.
+export function openReveals(commits: Row[], reveals: Row[], keyReveals: Row[] = []): PaperQuestion[] {
   const out: PaperQuestion[] = []
   for (const r of reveals) {
     const p = r.json as RevealPayload
     const commit = commits.find((c) => c.attrs.set_code === r.attrs.set_code)
     const sealed = (commit?.json as CommitPayload | undefined)?.commits ?? []
+    const keys = (commit?.json as CommitPayload | undefined)?.keys
     const withdrawn = r.attrs.paper === "withdrawn"
+    const of = typeof r.attrs.version_of === "string" && r.attrs.version_of !== r.attrs.set_code ? r.attrs.version_of : undefined
+    const label = typeof r.attrs.label === "string" && r.attrs.label ? r.attrs.label : undefined
+    const keyRow = keyReveals.filter((k) => k.attrs.set_code === r.attrs.set_code).reduce<Row | undefined>((a, k) => (!a || k.createdAt > a.createdAt ? k : a), undefined)
+    const key = keyRow?.json as KeyRevealPayload | null | undefined
     p.questions.forEach((text, i) => {
       out.push({
         set: String(r.attrs.set_code),
@@ -102,6 +141,10 @@ export function openReveals(commits: Row[], reveals: Row[]): PaperQuestion[] {
         hash: questionHash(text),
         sealed: sealed[i] === commitHash(p.salts[i], text),
         ...(withdrawn ? { withdrawn: true as const } : {}),
+        ...(of ? { of } : {}),
+        ...(label ? { label } : {}),
+        ...(Array.isArray(keys) && keys[i] ? { keySealed: true as const } : {}),
+        ...(Array.isArray(keys) && typeof key?.answers?.[i] === "string" ? { answer: { text: key.answers[i], sealed: !!key.salts?.[i] && keys[i] === keyCommit(key.salts[i], key.answers[i]) } } : {}),
       })
     })
   }
@@ -171,6 +214,77 @@ export function judge(witness: Row, witnessedAtMs: number, deadlineMs: number, p
     matches,
     near,
   }
+}
+
+// Which version of a paper a report came from. Versions of one paper mostly share their questions; the ones that
+// differ (a marker question with another number, or every question when the version is a translation) tell them
+// apart. The source is the version holding the most of the differing questions the report matched, when one
+// version clearly leads. It narrows where a copy came from; it never names a person.
+export type Source = { base: string; set: string; label?: string; markers: number; held: number; ruledOut: string[] }
+
+export function traceSource(paper: { set: string; index: number; hash: Hex; of?: string; label?: string }[], matched: (q: { set: string; index: number }) => boolean): Source[] {
+  const groups = new Map<string, Map<string, typeof paper>>()
+  for (const q of paper) {
+    const base = q.of ?? q.set
+    const g = groups.get(base) ?? new Map<string, typeof paper>()
+    g.set(q.set, [...(g.get(q.set) ?? []), q])
+    groups.set(base, g)
+  }
+  const out: Source[] = []
+  for (const [base, versions] of groups) {
+    if (versions.size < 2) continue
+    const byIndex = new Map<number, Map<string, Hex>>()
+    for (const [set, qs] of versions) for (const q of qs) byIndex.set(q.index, new Map([...(byIndex.get(q.index) ?? []), [set, q.hash]]))
+    // a marker: a question that is not word for word the same in every version
+    const markers = [...byIndex].filter(([, m]) => m.size < versions.size || new Set(m.values()).size > 1).map(([i]) => i)
+    const score = [...versions.keys()].map((set) => ({ set, held: markers.filter((i) => byIndex.get(i)!.has(set) && matched({ set, index: i })).length }))
+    const top = Math.max(...score.map((s) => s.held))
+    const leaders = score.filter((s) => s.held === top)
+    if (top === 0 || leaders.length !== 1) continue
+    const set = leaders[0].set
+    out.push({ base, set, label: versions.get(set)?.[0]?.label, markers: markers.length, held: top, ruledOut: score.filter((s) => s.set !== set && s.held < top).map((s) => s.set) })
+  }
+  return out
+}
+
+export const sourceOf = (v: Verdict, paper: PaperQuestion[]): Source[] =>
+  traceSource(paper.filter((q) => q.sealed), (q) => v.matches.some((m) => m.set === q.set && m.index === q.index))
+
+export type Handoff = { step: number; row: Row; holder?: string; sets?: string[]; sealed: boolean }
+
+// Handoffs in order. Each was sealed when it happened; after the reveal, an entry counts only if the opened
+// holder and sets hash to that seal. Two seals with the same step number: the earlier one stands.
+export function openCustody(entries: Row[], reveals: Row[]): Handoff[] {
+  const opened = new Map<number, CustodyEntry>()
+  for (const r of [...reveals].sort((a, b) => Number(a.createdAt - b.createdAt))) {
+    const list = (r.json as CustodyRevealPayload | null)?.entries
+    if (Array.isArray(list)) for (const e of list) if (e && typeof e.step === "number" && !opened.has(e.step)) opened.set(e.step, e)
+  }
+  const byStep = new Map<number, Row>()
+  for (const r of [...entries].sort((a, b) => Number(a.createdAt - b.createdAt))) {
+    const step = Number(r.attrs.step)
+    if (Number.isInteger(step) && !byStep.has(step)) byStep.set(step, r)
+  }
+  return [...byStep]
+    .sort((a, b) => a[0] - b[0])
+    .map(([step, row]) => {
+      const e = opened.get(step)
+      const ok = !!e && typeof e.holder === "string" && Array.isArray(e.sets) && e.sets.every((s) => typeof s === "string") && (row.json as CustodyPayload | null)?.commit === custodyCommit(e.salt, e.holder, e.sets)
+      return ok ? { step, row, holder: e.holder, sets: e.sets, sealed: true } : { step, row, sealed: false }
+    })
+}
+
+// Who could have been the source of a leak: a holder who had the paper before the first report that held it, and
+// (when the report was traced to a version) who held that version. Everyone else is ruled out, with the reason.
+export type Suspect = Handoff & { atMs: number; state: "possible" | "after" | "other-version" | "unverified" }
+
+export function narrowCustody(handoffs: Handoff[], timeOf: (row: Row) => number | undefined, firstReportMs: number, sourceSets: string[]): Suspect[] {
+  return handoffs.flatMap((h) => {
+    const atMs = timeOf(h.row)
+    if (atMs === undefined) return []
+    const state = !h.sealed ? "unverified" : atMs >= firstReportMs ? "after" : sourceSets.length > 0 && !h.sets!.some((s) => sourceSets.includes(s)) ? "other-version" : "possible"
+    return [{ ...h, atMs, state }]
+  })
 }
 
 // What a report that matched before the exam means for the exam itself: "leak" if any matched question was on a

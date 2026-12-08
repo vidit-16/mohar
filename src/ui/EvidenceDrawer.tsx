@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import { useNow } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { burner } from "../lib/burner"
-import { keepAlive, type Row, type Verdict, type WitnessPayload } from "../lib/mohar"
+import { keepAlive, type Row, type Source, type Verdict, type WitnessPayload } from "../lib/mohar"
 import { errText, fmtDateTime, fmtDuration } from "./format"
 import { Badge, Mono, Sheet, Spinner } from "./primitives"
 import { canSpeak, speakAll } from "./speech"
@@ -15,13 +15,15 @@ type Props = {
   row?: Row
   verdict?: Verdict
   hasPaper: boolean
+  /** which version of the paper this report came from, when the paper has versions */
+  sources?: Source[]
   examTitle: string
   msLeft: number
   onClose: () => void
   onChanged: () => void
 }
 
-export function EvidenceDrawer({ row, verdict, hasPaper, examTitle, msLeft, onClose, onChanged }: Props) {
+export function EvidenceDrawer({ row, verdict, hasPaper, sources, examTitle, msLeft, onClose, onChanged }: Props) {
   const { t } = useT()
   const toast = useToast()
   const now = useNow(10_000)
@@ -65,6 +67,23 @@ export function EvidenceDrawer({ row, verdict, hasPaper, examTitle, msLeft, onCl
             </div>
             <div className={`compare-delta tone-${verdict.before ? "good" : "warn"}`}>
               {fmtDuration(verdict.deadlineMs - verdict.witnessedAtMs)} {verdict.before ? t("v.before") : t("v.after")}
+            </div>
+          </div>
+        )}
+
+        {verdict?.before && sources && sources.length > 0 && (
+          <div className="callout" data-testid="source">
+            <div>
+              {sources.map((s) => (
+                <div key={s.base}>
+                  <b>{t("ev.source.t", { v: s.label ? `${s.label} (${s.set})` : s.set })}</b>
+                  <div className="small">
+                    {t("ev.source.d", { held: s.held, n: s.markers })}
+                    {s.ruledOut.length > 0 && ` ${t("ev.source.out", { sets: s.ruledOut.join(", ") })}`}
+                  </div>
+                </div>
+              ))}
+              <div className="small muted">{t("ev.source.limit")}</div>
             </div>
           </div>
         )}

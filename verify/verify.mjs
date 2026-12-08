@@ -21,6 +21,33 @@ export const normalise = (t) =>
   t.normalize("NFKC").toLowerCase().replace(/^\s*(q(uestion)?\s*|प्रश्न\s*|प्र\.?\s*)?(no\.?\s*)?\(?[0-9०-९]{1,3}[).:।-]?\s+/u, "").replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim()
 export const lines = (t) => t.split(/\r?\n/).map((l) => l.trim()).filter((l) => normalise(l))
 const same = (a, b) => a?.toLowerCase() === b?.toLowerCase()
+// answers keep a leading number ("4" is an answer); only case, width and punctuation are evened out
+export const normaliseAnswer = (t) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim()
+
+// Which version of a paper a report came from: the version holding the most of the questions that differ between
+// versions, when one clearly leads. paper: [{ set, index, hash, of? }], held: (question) => boolean
+export function traceSource(paper, held) {
+  const groups = new Map()
+  for (const q of paper) {
+    const base = q.of ?? q.set
+    if (!groups.has(base)) groups.set(base, new Map())
+    const g = groups.get(base)
+    g.set(q.set, [...(g.get(q.set) ?? []), q])
+  }
+  const out = []
+  for (const [base, versions] of groups) {
+    if (versions.size < 2) continue
+    const byIndex = new Map()
+    for (const [set, qs] of versions) for (const q of qs) byIndex.set(q.index, new Map([...(byIndex.get(q.index) ?? []), [set, q]]))
+    const markers = [...byIndex].filter(([, m]) => m.size < versions.size || new Set([...m.values()].map((q) => q.hash)).size > 1).map(([i]) => i)
+    const score = [...versions.keys()].map((set) => ({ set, held: markers.filter((i) => byIndex.get(i).has(set) && held(byIndex.get(i).get(set))).length }))
+    const top = Math.max(...score.map((s) => s.held))
+    const leaders = score.filter((s) => s.held === top)
+    if (top === 0 || leaders.length !== 1) continue
+    out.push({ base, set: leaders[0].set, label: versions.get(leaders[0].set)[0].label, markers: markers.length, held: top })
+  }
+  return out
+}
 
 // Near matches: questions of 8+ words also get a 16-character fingerprint per word, taken with that word left out
 // (never a number). A report holds a question "one word off" when the two share such a fingerprint, or when the
@@ -89,6 +116,7 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
   const reveals = typed("reveal").filter((e) => isTrusted(e.creator))
   const entry = typed("open_exam").sort((a, b) => Number(BigInt(a.createdAt) - BigInt(b.createdAt)))[0]
   const witnesses = typed("witness")
+  const keyReveals = typed("key_reveal").filter((e) => isTrusted(e.creator))
 
   const blockMs = new Map()
   const timeOf = async (block) => {
@@ -97,6 +125,8 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
   }
 
   let kind, title, opensAt, paper = []
+  // the answer key: how many answers were sealed with the paper, how many are published, how many were changed
+  const key = { sealed: 0, published: 0, changed: [] }
   if (commits.length) {
     kind = "sealed"
     title = json(commits[0])?.title ?? examId
@@ -106,7 +136,20 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
       const sealed = json(commits.find((c) => attr(c, "set_code") === attr(r, "set_code")))?.commits ?? []
       // a set revealed as "withdrawn" was sealed but not used at the exam (a backup, or a paper pulled after a report)
       const withdrawn = attr(r, "paper") === "withdrawn"
-      p.questions.forEach((q, i) => paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), prints: nearPrints(q), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`), withdrawn }))
+      const set = attr(r, "set_code")
+      const of = attr(r, "version_of") && attr(r, "version_of") !== set ? attr(r, "version_of") : undefined
+      const keys = json(commits.find((c) => attr(c, "set_code") === set))?.keys
+      // the latest published key for this set; every answer is still checked against the one seal
+      const pub = json(keyReveals.filter((k) => attr(k, "set_code") === set).reduce((a, k) => (!a || BigInt(k.createdAt) > BigInt(a.createdAt) ? k : a), undefined))
+      if (Array.isArray(keys)) {
+        key.sealed += keys.length
+        keys.forEach((k, i) => {
+          if (typeof pub?.answers?.[i] !== "string") return
+          key.published++
+          if (k !== sha(`${pub.salts?.[i]}|key|${normaliseAnswer(pub.answers[i])}`)) key.changed.push(`${set}-Q${i + 1}`)
+        })
+      }
+      p.questions.forEach((q, i) => paper.push({ set, index: i + 1, of, label: attr(r, "label"), id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), prints: nearPrints(q), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`), withdrawn }))
     }
   } else if (entry) {
     kind = "open"
@@ -134,12 +177,16 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
     const near = matched.filter((q) => how.get(q) === "near").map((q) => q.id)
     // "caught": every match is on a withdrawn paper, so the exam itself was held on one nobody reported
     const verdict = at >= deadline ? "late" : !paper.length ? "waiting" : !hits.length ? "no-match" : matched.every((q) => q.withdrawn) ? "caught" : "leak"
-    judged.push({ key: w.key, creator: w.creator, at, before: at < deadline, total: hashes.size, hits, near, verdict })
+    // a question held in two versions of the paper counts once
+    const unique = new Set(matched.map((q) => `${q.of ?? q.set ?? ""}#${q.index ?? q.id}`)).size
+    const source = at < deadline ? traceSource(paper.filter((q) => q.ok && q.set), (q) => how.get(q) !== "none" && how.has(q)) : []
+    judged.push({ key: w.key, creator: w.creator, at, before: at < deadline, total: hashes.size, hits, near, unique, source, verdict })
   }
   return {
     kind, examId, title, opensAt, deadline,
     sets: commits.length, forged: forged.length, entryCreator: entry?.creator,
     paper: { total: paper.length, matching: paper.filter((q) => q.ok).length },
+    key,
     witnesses: judged,
   }
 }
@@ -175,6 +222,7 @@ async function main() {
   if (v.kind === "sealed") {
     console.log(`sealed exam ${examId}: ${v.sets} set(s) by ${trusted.join(", ")}, ${v.forged} look-alike(s) from other wallets ignored`)
     if (v.paper.total) console.log(`paper revealed: ${v.paper.matching}/${v.paper.total} questions match the seal`)
+    if (v.key.sealed) console.log(!v.key.published ? `answer key: ${v.key.sealed} answers sealed with the paper, not published yet` : v.key.changed.length ? `answer key: ${v.key.changed.length} of ${v.key.published} published answers DIFFER from the sealed key: ${printable(v.key.changed.join(", "))}` : `answer key: all ${v.key.published} published answers are the ones sealed before the exam`)
   } else {
     console.log(`open exam ${examId}, added by ${v.entryCreator}`)
   }
@@ -184,6 +232,7 @@ async function main() {
   for (const w of v.witnesses) {
     const off = w.near.length ? ` (one word off: ${printable(w.near.join(", "))})` : ""
     const verdict = w.verdict === "leak" ? `LEAK ${printable(w.hits.join(", "))}${off}` : w.verdict === "caught" ? `CAUGHT ON WITHDRAWN PAPER ${printable(w.hits.join(", "))}${off}` : words[w.verdict]
+    for (const s of w.source) console.log(`             came from version ${printable(s.label ? `${s.label} (${s.set})` : s.set)}: holds ${s.held} of the ${s.markers} questions that differ between versions`)
     console.log(`${w.key.slice(0, 12)}… ${w.creator.slice(0, 10)}… ${new Date(w.at).toISOString()} ${w.before ? "BEFORE" : "AFTER"}: ${verdict}`)
   }
 }

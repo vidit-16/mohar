@@ -1,6 +1,6 @@
 import type { Hex } from "viem"
 import { questionHash } from "./hash"
-import { heldBy, holds, type Row, type SealSecrets, type SetRole } from "./rules"
+import { heldBy, holds, type Row, type SealSecrets, type SetRole, type Source, traceSource } from "./rules"
 
 // Early warning: before the exam, the exam body checks the public reports against the paper it still holds in
 // private. Nothing is written or sent; the salts file never leaves the device that runs this.
@@ -26,7 +26,8 @@ export type Level = "clear" | "watch" | "alert"
 export type ReportHit = { key: Hex; size: number; matched: number; near: number; coverage: number; precision: number; level: Level; oversized: boolean }
 export type SetCheck = { code: string; role: SetRole; total: number; level: Level; hits: ReportHit[] }
 export type Advice = "clear" | "watch" | "switch" | "cancel"
-export type Warning = { sets: SetCheck[]; reports: number; oversized: number; advice: Advice }
+/** traced: for each report that raised an alert, the version of the paper it came from (when the paper has versions) */
+export type Warning = { sets: SetCheck[]; reports: number; oversized: number; advice: Advice; traced: { key: Hex; sources: Source[] }[] }
 
 const worse = (a: Level, b: Level): Level => (a === "alert" || b === "alert" ? "alert" : a === "watch" || b === "watch" ? "watch" : "clear")
 
@@ -62,7 +63,13 @@ export function checkReports(secrets: SealSecrets, witnesses: Row[], rule: typeo
     hits.sort((a, b) => b.matched - a.matched)
     return { code: set.code, role: set.role ?? "main", total, level: hits.reduce<Level>((l, h) => worse(l, h.level), "clear"), hits }
   })
-  return { sets, reports: reports.length, oversized: tooBig.size, advice: adviceFor(sets) }
+  const paper = secrets.sets.flatMap((s) => s.questions.map((q, i) => ({ set: s.code, index: i + 1, hash: questionHash(q), text: q, ...(s.of ? { of: s.of } : {}), ...(s.label ? { label: s.label } : {}) })))
+  const alerting = new Set(sets.flatMap((s) => s.hits.filter((h) => h.level === "alert").map((h) => h.key)))
+  const traced = reports
+    .filter((r) => alerting.has(r.key))
+    .map((r) => ({ key: r.key, sources: traceSource(paper, (q) => holds(r.held, paper.find((p) => p.set === q.set && p.index === q.index)!.text) !== "none") }))
+    .filter((x) => x.sources.length > 0)
+  return { sets, reports: reports.length, oversized: tooBig.size, advice: adviceFor(sets), traced }
 }
 
 // switch: a main set is out and every backup set is untouched. cancel: main is out and there is no clean backup.

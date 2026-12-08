@@ -5,9 +5,9 @@ import { formatEther, type Hex } from "viem"
 import { reader, useNow } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { burner } from "../lib/burner"
-import { parsePaperCsv } from "../lib/csv"
+import { parseKeyCsv, parsePaperCsv } from "../lib/csv"
 import { connectInjected, hasInjectedWallet } from "../lib/injected"
-import { allWitnesses, DAY_MS, ISSUERS, keepAlive, revealExam, type Row, type SealSecrets, sealExam } from "../lib/mohar"
+import { allWitnesses, DAY_MS, ISSUERS, keepAlive, logCustody, revealExam, revealKeys, type Row, type SealSecrets, sealExam } from "../lib/mohar"
 import { checkReports, type Level, matchedKeys, type Warning } from "../lib/warning"
 import { errText, fmtDateTime, fmtDuration, fmtWhen } from "./format"
 import { LacSeal } from "./brand"
@@ -32,7 +32,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
   const { t } = useT()
   const toast = useToast()
   const now = useNow(1000)
-  const [tab, setTab] = useState<"seal" | "watch" | "reveal">("seal")
+  const [tab, setTab] = useState<"seal" | "watch" | "custody" | "reveal">("seal")
   const [wallet, setWallet] = useState<WalletArkivClient>()
   const [balance, setBalance] = useState<bigint>()
   const [title, setTitle] = useState("")
@@ -52,6 +52,14 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
   const [watch, setWatch] = useState<{ warning: Warning; rows: Row[]; capped: boolean; at: number }>()
   const [checking, setChecking] = useState(false)
   const [kept, setKept] = useState(false)
+  // optional extras at the seal: the answer key, and which sets are another set's paper in a different version
+  const [keyCsv, setKeyCsv] = useState("")
+  const [versions, setVersions] = useState<Record<string, { of?: string; label?: string }>>({})
+  const [keyTx, setKeyTx] = useState<Hex>()
+  const [chain, setChain] = useState<Saved>()
+  const [holder, setHolder] = useState("")
+  const [handed, setHanded] = useState<Set<string>>(new Set())
+  const [logged, setLogged] = useState<Hex>()
 
   const address = wallet?.account?.address
   const registered = !!address && Object.keys(ISSUERS).some((a) => a.toLowerCase() === address.toLowerCase())
@@ -64,9 +72,28 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     }
   }, [csv])
   const total = paper.sets.reduce((n, s) => n + s.questions.length, 0)
+  const key = (() => {
+    if (!keyCsv.trim()) return { map: undefined, error: undefined }
+    try {
+      const map = parseKeyCsv(keyCsv)
+      for (const [code, answers] of map) {
+        const set = paper.sets.find((s) => s.code === code)
+        if (!set) return { map: undefined, error: `Answer key has set "${code}", which is not in the paper` }
+        if (set.questions.length !== answers.length) return { map: undefined, error: `Set ${code}: ${answers.length} answers for ${set.questions.length} questions` }
+      }
+      return { map, error: undefined }
+    } catch (e) {
+      return { map: undefined, error: errText(e) }
+    }
+  })()
+  // a set can only be a version of a set that is not itself a version
+  const versionOf = (code: string) => {
+    const of = versions[code]?.of
+    return of && of !== code && paper.sets.some((s) => s.code === of) && !versions[of]?.of ? of : undefined
+  }
   const opensAtMs = start ? istToMs(start) : NaN
   const id = examId || slug(title)
-  const ready = !!wallet && title.trim().length >= 4 && /^[A-Za-z0-9._-]{3,100}$/.test(id) && opensAtMs > now && total > 0 && !paper.error
+  const ready = !!wallet && title.trim().length >= 4 && /^[A-Za-z0-9._-]{3,100}$/.test(id) && opensAtMs > now && total > 0 && !paper.error && !key.error
 
   const use = async (pick: "metamask" | "burner") => {
     setErr(undefined)
@@ -84,7 +111,12 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     setBusy(true)
     setErr(undefined)
     try {
-      const sets = paper.sets.map((s) => ({ ...s, role: backup.has(s.code) ? ("backup" as const) : ("main" as const) }))
+      const sets = paper.sets.map((s) => {
+        const of = versionOf(s.code)
+        const label = versions[s.code]?.label?.trim()
+        const answers = key.map?.get(s.code)
+        return { ...s, role: backup.has(s.code) ? ("backup" as const) : ("main" as const), ...(of ? { of } : {}), ...(label ? { label } : {}), ...(answers ? { answers } : {}) }
+      })
       const res = await sealExam(wallet, { examId: id, title: title.trim(), shift, opensAtMs, sets })
       const saved: Saved = { ...res.secrets, opensAtMs, issuer: address!, title: title.trim() }
       setSealed({ saved, tx: res.txHash })
@@ -106,6 +138,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
   const loadSalts = async (file: File) => {
     setErr(undefined)
     setRevealed(undefined)
+    setKeyTx(undefined)
     try {
       const saved = await readSalts(file)
       setLoaded(saved)
@@ -184,6 +217,53 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     }
   }
 
+  const loadChain = async (file: File) => {
+    setErr(undefined)
+    setLogged(undefined)
+    try {
+      const saved = await readSalts(file)
+      setChain(saved)
+      setHanded(new Set(saved.sets.map((s) => s.code)))
+    } catch (e) {
+      setErr(errText(e))
+    }
+  }
+
+  // one handoff: a seal on chain now, the holder and sets added to the salts file, which is downloaded again
+  const logHandoff = async () => {
+    if (!wallet || !chain) return
+    setBusy(true)
+    setErr(undefined)
+    try {
+      const res = await logCustody(wallet, chain, chain.opensAtMs, holder, [...handed])
+      const next: Saved = { ...chain, custody: [...(chain.custody ?? []), res.entry] }
+      setChain(next)
+      setLogged(res.txHash)
+      setHolder("")
+      download(next)
+      toast({ tone: "good", title: t("iss.cust.log") })
+    } catch (e) {
+      setErr(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const publishKey = async () => {
+    if (!wallet || !loaded) return
+    setBusy(true)
+    setErr(undefined)
+    try {
+      const res = await revealKeys(wallet, loaded, loaded.opensAtMs)
+      setKeyTx(res.txHash)
+      toast({ tone: "good", title: t("iss.keyDone") })
+    } catch (e) {
+      setErr(errText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const examLink = (examId: string, issuer: string) => `?exam=${encodeURIComponent(examId)}${ISSUERS[issuer] ? "" : `&issuer=${issuer}`}`
 
   return (
@@ -232,6 +312,9 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
         </button>
         <button role="tab" aria-selected={tab === "watch"} className={tab === "watch" ? "on" : ""} onClick={() => setTab("watch")}>
           {t("iss.tabWatch")}
+        </button>
+        <button role="tab" aria-selected={tab === "custody"} className={tab === "custody" ? "on" : ""} onClick={() => setTab("custody")}>
+          {t("iss.tabCustody")}
         </button>
         <button role="tab" aria-selected={tab === "reveal"} className={tab === "reveal" ? "on" : ""} onClick={() => setTab("reveal")}>
           {t("iss.tabReveal")}
@@ -282,6 +365,13 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
             <textarea rows={8} value={csv} onChange={(e) => setCsv(e.target.value)} placeholder={"set,question\nA-en,Which river is known as the Dakshin Ganga?\nA-hi,किस नदी को दक्षिण गंगा कहा जाता है?"} />
             {paper.error && <span className="bad small">{paper.error}</span>}
           </div>
+          <details className="field">
+            <summary className="field-label">{t("iss.key")}</summary>
+            <span className="field-hint">{t("iss.keyHint")}</span>
+            <textarea rows={5} value={keyCsv} aria-label={t("iss.key")} onChange={(e) => setKeyCsv(e.target.value)} placeholder={"set,answer\nA-en,Godavari\nA-hi,गोदावरी"} />
+            {key.error && <span className="bad small">{key.error}</span>}
+            {key.map && <span className="field-hint">{t("iss.keyCount", { n: [...key.map.values()].reduce((n, a) => n + a.length, 0) })}</span>}
+          </details>
           {total > 0 && (
             <div className="paper">
               <div className="pq">
@@ -308,6 +398,28 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                   </button>
                 </div>
               ))}
+              {paper.sets.length > 1 && (
+                <details className="pq pq-versions">
+                  <summary>{t("iss.versions")}</summary>
+                  <span className="field-hint">{t("iss.versionsHint")}</span>
+                  {paper.sets.map((s) => (
+                    <div key={s.code} className="row-gap">
+                      <span className="pq-n">{s.code}</span>
+                      <select className="input" aria-label={`${s.code}: ${t("iss.versionOf")}`} value={versionOf(s.code) ?? ""} onChange={(e) => setVersions((v) => ({ ...v, [s.code]: { ...v[s.code], of: e.target.value || undefined } }))}>
+                        <option value="">{t("iss.versionOwn")}</option>
+                        {paper.sets
+                          .filter((o) => o.code !== s.code && !versions[o.code]?.of && o.questions.length === s.questions.length)
+                          .map((o) => (
+                            <option key={o.code} value={o.code}>
+                              {t("iss.versionOf")} {o.code}
+                            </option>
+                          ))}
+                      </select>
+                      <input className="input" maxLength={60} aria-label={`${s.code}: ${t("iss.versionLabel")}`} placeholder={t("iss.versionLabel")} value={versions[s.code]?.label ?? ""} onChange={(e) => setVersions((v) => ({ ...v, [s.code]: { ...v[s.code], label: e.target.value } }))} />
+                    </div>
+                  ))}
+                </details>
+              )}
             </div>
           )}
           {paper.sets.length > 1 && <span className="field-hint">{t("iss.roleHint")}</span>}
@@ -411,6 +523,11 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                   </div>
                 ))}
               </div>
+              {watch.warning.traced.flatMap((x) => x.sources).map((s, i) => (
+                <div key={i} className="small" data-testid="watch-source">
+                  <b>{t("ev.source.t", { v: s.label ? `${s.label} (${s.set})` : s.set })}</b> {t("ev.source.d", { held: s.held, n: s.markers })}
+                </div>
+              ))}
               <div className="row-between">
                 <span className="muted small">
                   {t("iss.watch.count", { n: watch.warning.reports })}
@@ -425,6 +542,70 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                 )}
               </div>
             </div>
+          )}
+        </section>
+      )}
+
+      {tab === "custody" && (
+        <section className="card stack">
+          <p className="muted">{t("iss.cust.lead")}</p>
+          <FileButton className="btn btn-secondary file-btn" accept="application/json,.json" onFile={loadChain}>
+            <FileUp size={16} /> {t("iss.loadSalts")}
+          </FileButton>
+          {chain && (
+            <>
+              <div className="paper">
+                <div className="pq">
+                  <b>{chain.title ?? chain.examId}</b>
+                </div>
+                {(chain.custody ?? []).length === 0 && <div className="pq muted">{t("iss.cust.none")}</div>}
+                {(chain.custody ?? []).map((e) => (
+                  <div key={e.step} className="pq">
+                    <span className="pq-n">{e.step}</span>
+                    <span className="grow">{e.holder}</span>
+                    <Badge>{e.sets.join(", ")}</Badge>
+                  </div>
+                ))}
+              </div>
+              <label className="field">
+                <span className="field-label">{t("iss.cust.holder")}</span>
+                <input className="input" value={holder} maxLength={80} onChange={(e) => setHolder(e.target.value)} placeholder={t("iss.cust.holderPh")} />
+                <span className="field-hint">{t("iss.cust.holderHint")}</span>
+              </label>
+              <fieldset className="field">
+                <legend className="field-label">{t("iss.cust.sets")}</legend>
+                {chain.sets.map((s) => (
+                  <label key={s.code} className="row-gap">
+                    <input
+                      type="checkbox"
+                      checked={handed.has(s.code)}
+                      onChange={() =>
+                        setHanded((h) => {
+                          const next = new Set(h)
+                          if (!next.delete(s.code)) next.add(s.code)
+                          return next
+                        })
+                      }
+                    />
+                    <span>
+                      {s.code}
+                      {s.label ? ` · ${s.label}` : ""}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+              {logged && (
+                <div className="callout">
+                  <BadgeCheck size={16} />
+                  <div>
+                    {t("iss.cust.done")} <Mono value={logged} kind="tx" />
+                  </div>
+                </div>
+              )}
+              <button className="btn btn-primary" disabled={!wallet || busy || holder.trim().length < 2 || handed.size === 0} onClick={logHandoff}>
+                {busy ? <Spinner /> : <Lock size={16} />} {t("iss.cust.log")}
+              </button>
+            </>
           )}
         </section>
       )}
@@ -488,6 +669,24 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                 <button className="btn btn-primary" disabled={!wallet || busy || unused.size >= loaded.sets.length || now < loaded.opensAtMs || now > loaded.opensAtMs + 30 * DAY_MS} onClick={reveal}>
                   {busy ? <Spinner /> : <Unlock size={16} />} {busy ? t("iss.revealing") : t("iss.revealNow")}
                 </button>
+              )}
+              {loaded.sets.some((s) => s.answers && s.keySalts) && (
+                <div className="field">
+                  <span className="field-label">{t("iss.key")}</span>
+                  <span className="field-hint">{t("iss.keyPublishHint")}</span>
+                  {keyTx ? (
+                    <div className="callout">
+                      <BadgeCheck size={16} />
+                      <div>
+                        <b>{t("iss.keyDone")}</b> <Mono value={keyTx} kind="tx" />
+                      </div>
+                    </div>
+                  ) : (
+                    <button className="btn btn-secondary" disabled={!wallet || busy || now < loaded.opensAtMs} onClick={publishKey}>
+                      {busy ? <Spinner /> : <Unlock size={16} />} {t("iss.keyPublish")}
+                    </button>
+                  )}
+                </div>
               )}
             </>
           )}

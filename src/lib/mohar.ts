@@ -10,8 +10,8 @@ import { bytes32, i32, str, u64 } from "@arkiv-network/sdk/attr"
 import { tiramisu } from "@arkiv-network/sdk/chains"
 import { and, eq, gte } from "@arkiv-network/sdk/query"
 import { type Address, fallback, type Hex, hexToBytes, http, webSocket } from "viem"
-import { commitHash, packNear, questionHash, randomSalt, rootHash, splitQuestions } from "./hash"
-import { type CommitPayload, deadlineOf, type ExamSpec, groupExams, judge, matchKind, newOpenExamId, openReveals, type OpenExamPayload, packBatches, type RevealPayload, type Row, type SealSecrets, sameAddr, type WitnessPayload } from "./rules"
+import { commitHash, custodyCommit, keyCommit, packNear, questionHash, randomSalt, rootHash, splitQuestions } from "./hash"
+import { type CommitPayload, type CustodyEntry, type CustodyPayload, type CustodyRevealPayload, type KeyRevealPayload, deadlineOf, type ExamSpec, groupExams, judge, matchKind, newOpenExamId, openReveals, type OpenExamPayload, packBatches, type RevealPayload, type Row, type SealSecrets, sameAddr, type WitnessPayload } from "./rules"
 
 export * from "./rules"
 
@@ -85,10 +85,22 @@ export async function sealExam(wallet: WalletArkivClient, spec: ExamSpec) {
   const secrets: SealSecrets = { examId: spec.examId, sets: [] }
   const creates = spec.sets.map((set) => {
     const salts = set.questions.map(() => randomSalt())
-    secrets.sets.push({ code: set.code, salts, questions: set.questions, ...(set.role ? { role: set.role } : {}) })
+    if (set.answers && set.answers.length !== set.questions.length) throw new Error(`Set ${set.code}: ${set.answers.length} answers for ${set.questions.length} questions`)
+    if (set.of && !spec.sets.some((s) => s.code === set.of && !s.of)) throw new Error(`Set ${set.code}: "${set.of}" is not a set it can be a version of`)
+    const keySalts = set.answers?.map(() => randomSalt())
+    secrets.sets.push({
+      code: set.code,
+      salts,
+      questions: set.questions,
+      ...(set.role ? { role: set.role } : {}),
+      ...(set.of ? { of: set.of } : {}),
+      ...(set.label ? { label: set.label } : {}),
+      ...(set.answers && keySalts ? { answers: set.answers, keySalts } : {}),
+    })
     const commits = set.questions.map((q, j) => commitHash(salts[j], q))
+    const keys = set.answers && keySalts ? set.answers.map((a, j) => keyCommit(keySalts[j], a)) : undefined
     return {
-      payload: jsonToPayload({ v: 1, title: spec.title, commits } satisfies CommitPayload),
+      payload: jsonToPayload({ v: 1, title: spec.title, commits, ...(keys ? { keys } : {}) } satisfies CommitPayload),
       contentType: "application/json" as const,
       attributes: {
         project: str(PROJECT),
@@ -99,6 +111,7 @@ export async function sealExam(wallet: WalletArkivClient, spec: ExamSpec) {
         opens_at_ms: u64(spec.opensAtMs),
         n_q: i32(set.questions.length),
         root: bytes32(rootHash(commits)),
+        ...(keys ? { n_key: i32(keys.length) } : {}),
       },
       expires: graceExpiry(spec.opensAtMs, 30),
       flags: { readonly: true, permissionlessExtension: true },
@@ -121,12 +134,71 @@ export async function revealExam(wallet: WalletArkivClient, secrets: SealSecrets
       set_code: str(set.code),
       root: bytes32(rootHash(set.questions.map((q, j) => commitHash(set.salts[j], q)))),
       ...(withdrawn.includes(set.code) ? { paper: str("withdrawn") } : {}),
+      ...(set.of ? { version_of: str(set.of) } : {}),
+      ...(set.label ? { label: str(set.label.slice(0, 60)) } : {}),
     },
     expires: graceExpiry(opensAtMs, 30),
     flags: { readonly: true, permissionlessExtension: true },
   }))
+  // the custody log is opened with the paper, in the same transaction when it fits
+  const custody = secrets.custody?.length
+    ? [
+        {
+          payload: jsonToPayload({ v: 1, entries: secrets.custody } satisfies CustodyRevealPayload),
+          contentType: "application/json" as const,
+          attributes: { project: str(PROJECT), type: str("custody_reveal"), exam_id: str(secrets.examId) },
+          expires: graceExpiry(opensAtMs, 30),
+          flags: { readonly: true, permissionlessExtension: true },
+        },
+      ]
+    : []
   // usually one transaction; a many-language paper goes out in back-to-back ones, and verdicts use the earliest
-  return createBurned(wallet, creates, (i) => secrets.sets[i].code)
+  return createBurned(wallet, [...creates, ...custody], (i) => secrets.sets[i]?.code ?? "custody")
+}
+
+// The answer key, published whenever the exam body is ready (often days after the exam). Each answer is checked
+// against the seal made with the paper, so a key that was changed in between shows up question by question.
+// answers: pass a revised key to publish it; it is checked against the same seal.
+export async function revealKeys(wallet: WalletArkivClient, secrets: SealSecrets, opensAtMs: number, answers?: Record<string, string[]>) {
+  const sets = secrets.sets.filter((s) => s.answers && s.keySalts)
+  if (sets.length === 0) throw new Error("No answer key was sealed for this exam")
+  const creates = sets.map((set) => ({
+    payload: jsonToPayload({ v: 1, salts: set.keySalts!, answers: answers?.[set.code] ?? set.answers! } satisfies KeyRevealPayload),
+    contentType: "application/json" as const,
+    attributes: {
+      project: str(PROJECT),
+      type: str("key_reveal"),
+      exam_id: str(secrets.examId),
+      set_code: str(set.code),
+    },
+    expires: graceExpiry(Math.max(opensAtMs, Date.now()), 30),
+    flags: { readonly: true, permissionlessExtension: true },
+  }))
+  return createBurned(wallet, creates, (i) => sets[i].code)
+}
+
+// Logs one handoff of the paper. Only a seal goes on chain now (its block gives the time); the holder and sets stay
+// in the salts file until the reveal. Returns the entry to add to that file.
+export async function logCustody(wallet: WalletArkivClient, secrets: SealSecrets, opensAtMs: number, holder: string, sets: string[]) {
+  const name = holder.normalize("NFKC").trim()
+  if (name.length < 2) throw new Error("Say who received the paper (a role or office)")
+  if (sets.length === 0 || sets.some((s) => !secrets.sets.some((x) => x.code === s))) throw new Error("Pick the sets that were handed over")
+  const step = (secrets.custody ?? []).reduce((n, e) => Math.max(n, e.step), 0) + 1
+  const entry: CustodyEntry = { step, salt: randomSalt(), holder: name, sets: [...sets].sort() }
+  const res = await createBurned(
+    wallet,
+    [
+      {
+        payload: jsonToPayload({ v: 1, commit: custodyCommit(entry.salt, entry.holder, entry.sets) } satisfies CustodyPayload),
+        contentType: "application/json" as const,
+        attributes: { project: str(PROJECT), type: str("custody"), exam_id: str(secrets.examId), step: i32(step) },
+        expires: graceExpiry(Math.max(opensAtMs, Date.now()), 30),
+        flags: { readonly: true, permissionlessExtension: true },
+      },
+    ],
+    () => "custody",
+  )
+  return { ...res, entry }
 }
 
 export async function createOpenExam(wallet: WalletArkivClient, input: { title: string; opensAtMs: number; notice?: string }) {
@@ -244,6 +316,9 @@ export async function examRecords(client: PublicArkivClient, examId: string, cur
     reveals: of("reveal"),
     entries: of("open_exam"),
     witnesses: of("witness"),
+    keys: of("key_reveal"),
+    custody: of("custody"),
+    custodyReveals: of("custody_reveal"),
     next: res.hasNextPage() ? res.cursor : undefined,
   }
 }
@@ -289,7 +364,7 @@ export function recordsFromRaw(raw: { data: RawEntity[]; cursor: string | null; 
   for (const [b, ms] of Object.entries(raw.times)) blockTimes.set(BigInt(b), ms)
   const all = raw.data.map(rowFromRaw)
   const of = (type: string) => all.filter((r) => r.attrs.type === type)
-  return { commits: of("paper_commit"), reveals: of("reveal"), entries: of("open_exam"), witnesses: of("witness"), next: raw.cursor ?? undefined }
+  return { commits: of("paper_commit"), reveals: of("reveal"), entries: of("open_exam"), witnesses: of("witness"), keys: of("key_reveal"), custody: of("custody"), custodyReveals: of("custody_reveal"), next: raw.cursor ?? undefined }
 }
 
 // version: the exam's /api/status version when the caller knows it changed, so the CDN can't hand back an older copy
@@ -340,7 +415,7 @@ export async function examOutcome(client: PublicArkivClient, examId: string, iss
   const exam = groupExams(r.commits, issuer)[0]
   const reveals = r.reveals.filter((x) => sameAddr(x.creator, issuer))
   if (!exam || reveals.length === 0) return { kind: "waiting" }
-  const paper = openReveals(exam.sets, reveals)
+  const paper = openReveals(exam.sets, reveals, r.keys.filter((x) => sameAddr(x.creator, issuer)))
   const first = reveals.reduce((a, x) => (x.createdAt < a.createdAt ? x : a))
   const deadline = deadlineOf(exam.opensAtMs, await blockTimeMs(client, first.createdAt))
   const verdicts = await Promise.all(r.witnesses.map(async (w) => judge(w, await blockTimeMs(client, w.createdAt), deadline, paper)))

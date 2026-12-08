@@ -21,6 +21,21 @@ export const questionHash = (text: string): Hex => sha256(stringToBytes(normalis
 
 export const commitHash = (salt: Hex, text: string): Hex => sha256(stringToBytes(`${salt}|${normalise(text)}`))
 
+// Answers are short ("B", "(b) Godavari", "42"), so nothing is stripped from the front: only case, width and
+// punctuation are evened out.
+export const normaliseAnswer = (text: string): string =>
+  text
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ")
+    .trim()
+
+/** The seal of one answer. "key" keeps it apart from a question seal made with the same salt. */
+export const keyCommit = (salt: Hex, answer: string): Hex => sha256(stringToBytes(`${salt}|key|${normaliseAnswer(answer)}`))
+
+/** The seal of one custody handoff: who took the paper, and which sets. */
+export const custodyCommit = (salt: Hex, holder: string, sets: string[]): Hex => sha256(stringToBytes(`${salt}|custody|${holder.normalize("NFKC").trim()}|${[...sets].sort().join(",")}`))
+
 export const rootHash = (commits: Hex[]): Hex => sha256(stringToBytes(commits.join("")))
 
 export const randomSalt = (): Hex => bytesToHex(crypto.getRandomValues(new Uint8Array(32)))
