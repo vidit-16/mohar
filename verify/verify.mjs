@@ -83,7 +83,9 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
     for (const r of reveals) {
       const p = json(r)
       const sealed = json(commits.find((c) => attr(c, "set_code") === attr(r, "set_code")))?.commits ?? []
-      p.questions.forEach((q, i) => paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`) }))
+      // a set revealed as "withdrawn" was sealed but not used at the exam (a backup, or a paper pulled after a report)
+      const withdrawn = attr(r, "paper") === "withdrawn"
+      p.questions.forEach((q, i) => paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`), withdrawn }))
     }
   } else if (entry) {
     kind = "open"
@@ -103,8 +105,10 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
   for (const w of witnesses) {
     const at = await timeOf(w.createdAt)
     const hashes = new Set(json(w)?.hashes ?? [])
-    const hits = paper.filter((q) => q.ok && hashes.has(q.hash)).map((q) => q.id)
-    const verdict = at >= deadline ? "late" : !paper.length ? "waiting" : hits.length ? "leak" : "no-match"
+    const matched = paper.filter((q) => q.ok && hashes.has(q.hash))
+    const hits = matched.map((q) => q.id)
+    // "caught": every match is on a withdrawn paper, so the exam itself was held on one nobody reported
+    const verdict = at >= deadline ? "late" : !paper.length ? "waiting" : !hits.length ? "no-match" : matched.every((q) => q.withdrawn) ? "caught" : "leak"
     judged.push({ key: w.key, creator: w.creator, at, before: at < deadline, total: hashes.size, hits, verdict })
   }
   return {
@@ -153,7 +157,7 @@ async function main() {
 `)
   const words = { late: "too late", waiting: "waiting for paper", "no-match": "no match" }
   for (const w of v.witnesses) {
-    const verdict = w.verdict === "leak" ? `LEAK ${printable(w.hits.join(", "))}` : words[w.verdict]
+    const verdict = w.verdict === "leak" ? `LEAK ${printable(w.hits.join(", "))}` : w.verdict === "caught" ? `CAUGHT ON WITHDRAWN PAPER ${printable(w.hits.join(", "))}` : words[w.verdict]
     console.log(`${w.key.slice(0, 12)}… ${w.creator.slice(0, 10)}… ${new Date(w.at).toISOString()} ${w.before ? "BEFORE" : "AFTER"}: ${verdict}`)
   }
 }

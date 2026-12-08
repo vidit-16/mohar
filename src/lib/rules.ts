@@ -6,9 +6,12 @@ export type RevealPayload = { v: 1; salts: Hex[]; questions: string[] }
 export type WitnessPayload = { v: 1; hashes: Hex[] }
 export type OpenExamPayload = { v: 1; title: string; notice?: string }
 
-export type PaperSet = { code: string; questions: string[] }
+// main: printed for the exam. backup: sealed alongside it, used only if the main paper is reported before the bell.
+// The role stays in the private salts file; the chain only learns which sets were withdrawn, at the reveal.
+export type SetRole = "main" | "backup"
+export type PaperSet = { code: string; questions: string[]; role?: SetRole }
 export type ExamSpec = { examId: string; title: string; shift: number; opensAtMs: number; sets: PaperSet[] }
-export type SealSecrets = { examId: string; sets: { code: string; salts: Hex[]; questions: string[] }[] }
+export type SealSecrets = { examId: string; sets: { code: string; salts: Hex[]; questions: string[]; role?: SetRole }[] }
 
 export type Row = {
   key: Hex
@@ -80,7 +83,8 @@ export function openExamFrom(entries: Row[]): Exam | null {
   }
 }
 
-export type PaperQuestion = { set: string; index: number; text: string; hash: Hex; sealed: boolean }
+// withdrawn: the exam body revealed this set as one it did not use (a backup, or a main paper pulled after a report)
+export type PaperQuestion = { set: string; index: number; text: string; hash: Hex; sealed: boolean; withdrawn?: true }
 
 export function openReveals(commits: Row[], reveals: Row[]): PaperQuestion[] {
   const out: PaperQuestion[] = []
@@ -88,6 +92,7 @@ export function openReveals(commits: Row[], reveals: Row[]): PaperQuestion[] {
     const p = r.json as RevealPayload
     const commit = commits.find((c) => c.attrs.set_code === r.attrs.set_code)
     const sealed = (commit?.json as CommitPayload | undefined)?.commits ?? []
+    const withdrawn = r.attrs.paper === "withdrawn"
     p.questions.forEach((text, i) => {
       out.push({
         set: String(r.attrs.set_code),
@@ -95,6 +100,7 @@ export function openReveals(commits: Row[], reveals: Row[]): PaperQuestion[] {
         text,
         hash: questionHash(text),
         sealed: sealed[i] === commitHash(p.salts[i], text),
+        ...(withdrawn ? { withdrawn: true as const } : {}),
       })
     })
   }
@@ -132,6 +138,10 @@ export function judge(witness: Row, witnessedAtMs: number, deadlineMs: number, p
   }
 }
 
+// What a report that matched before the exam means for the exam itself: "leak" if any matched question was on a
+// paper candidates sat, "caught" if every match was on a paper the exam body had already withdrawn.
+export const matchKind = (v: Verdict): "none" | "leak" | "caught" =>
+  !v.before || v.matches.length === 0 ? "none" : v.matches.some((m) => !m.withdrawn) ? "leak" : "caught"
 
 export function newOpenExamId(title: string) {
   const slug = title

@@ -276,6 +276,7 @@ function ExamState({ upcoming, open, outcome, opensAtMs, now }: { upcoming: bool
         <Tag tone="danger">{outcome.n === 1 ? t("exams.outcome.leak1") : t("exams.outcome.leaks", { n: outcome.n })}</Tag>
       </span>
     )
+  if (outcome.kind === "caught") return <Tag tone="warn">{t("exams.outcome.caught")}</Tag>
   if (outcome.kind === "clean") return <Tag tone="good">{t("exams.outcome.clean")}</Tag>
   return <Tag tone="warn">{t("exams.outcome.waiting")}</Tag>
 }

@@ -4,7 +4,7 @@
 
 export type Tone = "danger" | "good" | "warn" | "info"
 export type Card = { exam: string; headline: string; detail: string; tone: Tone; badge: string }
-type Witness = { key: string; at: number; before: boolean; total: number; hits: string[]; verdict: "late" | "waiting" | "leak" | "no-match" }
+type Witness = { key: string; at: number; before: boolean; total: number; hits: string[]; verdict: "late" | "waiting" | "leak" | "caught" | "no-match" }
 type Verdicts = { kind: "sealed" | "open" | "none"; title?: string; deadline?: number; witnesses?: Witness[] }
 
 export const FALLBACK: Card = { exam: "Mohar", tone: "info", badge: "MOHAR", headline: "Prove who had the paper first", detail: "Exam bodies seal every question before the exam. Anyone holding a leak can prove it." }
@@ -53,6 +53,10 @@ export function cardFor(v: Verdicts, witnessKey: string): Card {
   if (w.verdict === "leak") {
     const n = w.hits.length
     return { exam, tone: "danger", badge: "LEAK", headline: `Held ${n} real question${n === 1 ? "" : "s"} before the exam`, detail: `Recorded ${when}. ${n} of ${w.total} fingerprints match the official paper, on a public record nobody can edit.` }
+  }
+  if (w.verdict === "caught") {
+    const n = w.hits.length
+    return { exam, tone: "warn", badge: "CAUGHT IN TIME", headline: `Held ${n} question${n === 1 ? "" : "s"} from a withdrawn paper`, detail: `Recorded ${when}. The exam body sealed this paper but withdrew it, so the exam was held on a different one.` }
   }
   return { exam, tone: "good", badge: "NO MATCH", headline: "Not the real paper", detail: `Recorded ${when}, but none of it is on the official paper. This rumour was fake.` }
 }

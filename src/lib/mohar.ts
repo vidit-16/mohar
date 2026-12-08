@@ -11,7 +11,7 @@ import { tiramisu } from "@arkiv-network/sdk/chains"
 import { and, eq, gte } from "@arkiv-network/sdk/query"
 import { type Address, fallback, type Hex, hexToBytes, http, webSocket } from "viem"
 import { commitHash, questionHash, randomSalt, rootHash, splitQuestions } from "./hash"
-import { type CommitPayload, deadlineOf, type ExamSpec, groupExams, judge, newOpenExamId, openReveals, type OpenExamPayload, packBatches, type RevealPayload, type Row, type SealSecrets, sameAddr, type WitnessPayload } from "./rules"
+import { type CommitPayload, deadlineOf, type ExamSpec, groupExams, judge, matchKind, newOpenExamId, openReveals, type OpenExamPayload, packBatches, type RevealPayload, type Row, type SealSecrets, sameAddr, type WitnessPayload } from "./rules"
 
 export * from "./rules"
 
@@ -85,7 +85,7 @@ export async function sealExam(wallet: WalletArkivClient, spec: ExamSpec) {
   const secrets: SealSecrets = { examId: spec.examId, sets: [] }
   const creates = spec.sets.map((set) => {
     const salts = set.questions.map(() => randomSalt())
-    secrets.sets.push({ code: set.code, salts, questions: set.questions })
+    secrets.sets.push({ code: set.code, salts, questions: set.questions, ...(set.role ? { role: set.role } : {}) })
     const commits = set.questions.map((q, j) => commitHash(salts[j], q))
     return {
       payload: jsonToPayload({ v: 1, title: spec.title, commits } satisfies CommitPayload),
@@ -107,7 +107,10 @@ export async function sealExam(wallet: WalletArkivClient, spec: ExamSpec) {
   return { ...(await createBurned(wallet, creates, (i) => spec.sets[i].code)), secrets }
 }
 
-export async function revealExam(wallet: WalletArkivClient, secrets: SealSecrets, opensAtMs: number) {
+// withdrawn: codes of sets that were not used at the exam. They are still revealed, so anyone can check a report
+// against them, but a match on one means the leak was caught in time and not that candidates sat a leaked paper.
+export async function revealExam(wallet: WalletArkivClient, secrets: SealSecrets, opensAtMs: number, withdrawn: string[] = []) {
+  if (secrets.sets.length > 0 && secrets.sets.every((s) => withdrawn.includes(s.code))) throw new Error("At least one set must be the paper that was used")
   const creates = secrets.sets.map((set) => ({
     payload: jsonToPayload({ v: 1, salts: set.salts, questions: set.questions } satisfies RevealPayload),
     contentType: "application/json" as const,
@@ -117,6 +120,7 @@ export async function revealExam(wallet: WalletArkivClient, secrets: SealSecrets
       exam_id: str(secrets.examId),
       set_code: str(set.code),
       root: bytes32(rootHash(set.questions.map((q, j) => commitHash(set.salts[j], q)))),
+      ...(withdrawn.includes(set.code) ? { paper: str("withdrawn") } : {}),
     },
     expires: graceExpiry(opensAtMs, 30),
     flags: { readonly: true, permissionlessExtension: true },
@@ -326,7 +330,8 @@ export const knownBlockTime = (block: bigint) => blockTimes.get(block)
 
 // What happened at a sealed exam, for its row in the list: still waiting for the paper, clean, or how many witnesses
 // held real questions before it started. One query for the exam's records plus cached block times.
-export type Outcome = { kind: "waiting" } | { kind: "clean" } | { kind: "leak"; n: number }
+// "caught": reports matched only a paper the exam body had withdrawn, so the exam itself was held on a clean one.
+export type Outcome = { kind: "waiting" } | { kind: "clean" } | { kind: "leak"; n: number } | { kind: "caught"; n: number }
 export async function examOutcome(client: PublicArkivClient, examId: string, issuer: Address): Promise<Outcome> {
   const r = await fastRecords(client, examId)
   const exam = groupExams(r.commits, issuer)[0]
@@ -336,8 +341,22 @@ export async function examOutcome(client: PublicArkivClient, examId: string, iss
   const first = reveals.reduce((a, x) => (x.createdAt < a.createdAt ? x : a))
   const deadline = deadlineOf(exam.opensAtMs, await blockTimeMs(client, first.createdAt))
   const verdicts = await Promise.all(r.witnesses.map(async (w) => judge(w, await blockTimeMs(client, w.createdAt), deadline, paper)))
-  const n = verdicts.filter((v) => v.before && v.matches.length > 0).length
-  return n ? { kind: "leak", n } : { kind: "clean" }
+  const n = verdicts.filter((v) => matchKind(v) === "leak").length
+  const caught = verdicts.filter((v) => matchKind(v) === "caught").length
+  return n ? { kind: "leak", n } : caught ? { kind: "caught", n: caught } : { kind: "clean" }
+}
+
+// Every report for an exam, for the private check: a few pages at most, and only the witness rows are kept.
+export async function allWitnesses(client: PublicArkivClient, examId: string, maxPages = 25) {
+  const rows: Row[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < maxPages; page++) {
+    const r = await examRecords(client, examId, cursor)
+    rows.push(...r.witnesses)
+    cursor = r.next
+    if (!cursor) return { rows, capped: false }
+  }
+  return { rows, capped: true }
 }
 
 export async function witnessesFor(client: PublicArkivClient, examId: string, cursor?: string) {

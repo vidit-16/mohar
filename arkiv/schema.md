@@ -36,6 +36,7 @@ Expiry: `atDate(opens_at + 30 days, { atLeast: 14 days })`. That covers the resu
 |---|---|
 | `project`, `type`, `exam_id`, `set_code` | str |
 | `root` | bytes32, recomputed from the revealed salts; must equal the commit's |
+| `paper` | str, only present as `withdrawn`: the set was sealed but not used at the exam (a backup, or a main paper pulled after a report). A witness that matches only withdrawn sets is "caught in time", not a leak of the paper candidates sat |
 
 Payload: `{ v, salts, questions }`. All sets go out in **one atomic `executeBatch`**, so a set can never be revealed on its own. Flags, burn and expiry are the same as `paper_commit`.
 

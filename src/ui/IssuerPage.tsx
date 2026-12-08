@@ -1,19 +1,22 @@
 import type { WalletArkivClient } from "@arkiv-network/sdk"
-import { ArrowLeft, BadgeCheck, Download, FileUp, Lock, Unlock } from "lucide-react"
-import { useMemo, useState } from "react"
+import { ArrowLeft, BadgeCheck, Download, FileUp, Lock, RefreshCw, ShieldAlert, ShieldCheck, Unlock } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { formatEther, type Hex } from "viem"
 import { reader, useNow } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { burner } from "../lib/burner"
 import { parsePaperCsv } from "../lib/csv"
 import { connectInjected, hasInjectedWallet } from "../lib/injected"
-import { DAY_MS, ISSUERS, revealExam, type SealSecrets, sealExam } from "../lib/mohar"
+import { allWitnesses, DAY_MS, ISSUERS, keepAlive, revealExam, type Row, type SealSecrets, sealExam } from "../lib/mohar"
+import { checkReports, type Level, matchedKeys, type Warning } from "../lib/warning"
 import { errText, fmtDateTime, fmtDuration, fmtWhen } from "./format"
 import { LacSeal } from "./brand"
-import { Badge, FileButton, Mono, Spinner } from "./primitives"
+import { Badge, FileButton, Mono, Spinner, type Tone } from "./primitives"
 import { useToast } from "./toast"
 
 type Saved = SealSecrets & { opensAtMs: number; issuer: string; title: string }
+
+const LEVEL_TONE: Record<Level, Tone> = { clear: "good", watch: "warn", alert: "danger" }
 
 const istToMs = (local: string) => Date.parse(`${local}:00+05:30`)
 const slug = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60)
@@ -29,7 +32,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
   const { t } = useT()
   const toast = useToast()
   const now = useNow(1000)
-  const [tab, setTab] = useState<"seal" | "reveal">("seal")
+  const [tab, setTab] = useState<"seal" | "watch" | "reveal">("seal")
   const [wallet, setWallet] = useState<WalletArkivClient>()
   const [balance, setBalance] = useState<bigint>()
   const [title, setTitle] = useState("")
@@ -42,6 +45,13 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
   const [sealed, setSealed] = useState<{ saved: Saved; tx: Hex }>()
   const [loaded, setLoaded] = useState<Saved>()
   const [revealed, setRevealed] = useState<Hex>()
+  // sets sealed as the backup paper, and (at the reveal) sets that candidates did not sit
+  const [backup, setBackup] = useState<Set<string>>(new Set())
+  const [unused, setUnused] = useState<Set<string>>(new Set())
+  const [watching, setWatching] = useState<Saved>()
+  const [watch, setWatch] = useState<{ warning: Warning; rows: Row[]; capped: boolean; at: number }>()
+  const [checking, setChecking] = useState(false)
+  const [kept, setKept] = useState(false)
 
   const address = wallet?.account?.address
   const registered = !!address && Object.keys(ISSUERS).some((a) => a.toLowerCase() === address.toLowerCase())
@@ -74,7 +84,8 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     setBusy(true)
     setErr(undefined)
     try {
-      const res = await sealExam(wallet, { examId: id, title: title.trim(), shift, opensAtMs, sets: paper.sets })
+      const sets = paper.sets.map((s) => ({ ...s, role: backup.has(s.code) ? ("backup" as const) : ("main" as const) }))
+      const res = await sealExam(wallet, { examId: id, title: title.trim(), shift, opensAtMs, sets })
       const saved: Saved = { ...res.secrets, opensAtMs, issuer: address!, title: title.trim() }
       setSealed({ saved, tx: res.txHash })
       download(saved)
@@ -86,15 +97,75 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     }
   }
 
+  const readSalts = async (file: File) => {
+    const saved = JSON.parse(await file.text()) as Saved
+    if (!saved.examId || !Array.isArray(saved.sets) || !saved.opensAtMs) throw new Error("That isn't a Mohar salts file")
+    return saved
+  }
+
   const loadSalts = async (file: File) => {
     setErr(undefined)
     setRevealed(undefined)
     try {
-      const saved = JSON.parse(await file.text()) as Saved
-      if (!saved.examId || !Array.isArray(saved.sets) || !saved.opensAtMs) throw new Error("That isn't a Mohar salts file")
+      const saved = await readSalts(file)
       setLoaded(saved)
+      setUnused(new Set(saved.sets.filter((s) => s.role === "backup").map((s) => s.code)))
     } catch (e) {
       setErr(errText(e))
+    }
+  }
+
+  const loadWatch = async (file: File) => {
+    setErr(undefined)
+    setWatch(undefined)
+    setKept(false)
+    try {
+      setWatching(await readSalts(file))
+    } catch (e) {
+      setErr(errText(e))
+    }
+  }
+
+  // the private check: read every public witness for the exam and compare it with the paper in the salts file
+  const check = useCallback(async (saved: Saved) => {
+    setChecking(true)
+    try {
+      const { rows, capped } = await allWitnesses(reader, saved.examId)
+      setWatch({ warning: checkReports(saved, rows), rows, capped, at: Date.now() })
+      setErr(undefined)
+    } catch (e) {
+      setErr(errText(e))
+    } finally {
+      setChecking(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (tab !== "watch" || !watching) return
+    const first = setTimeout(() => check(watching), 0)
+    const timer = setInterval(() => document.visibilityState === "visible" && check(watching), 60_000)
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, [tab, watching, check])
+
+  // witnesses expire after 14 days; one that matched the paper is evidence, so the exam body can extend it
+  const keepMatched = async () => {
+    if (!wallet || !watch) return
+    setBusy(true)
+    setErr(undefined)
+    try {
+      for (const key of matchedKeys(watch.warning)) {
+        const row = watch.rows.find((r) => r.key === key)
+        if (row) await keepAlive(wallet, key, row.expiresAt)
+      }
+      setKept(true)
+      toast({ tone: "good", title: t("iss.watch.kept") })
+    } catch (e) {
+      setErr(errText(e))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -103,7 +174,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
     setBusy(true)
     setErr(undefined)
     try {
-      const res = await revealExam(wallet, loaded, loaded.opensAtMs)
+      const res = await revealExam(wallet, loaded, loaded.opensAtMs, [...unused])
       setRevealed(res.txHash)
       toast({ tone: "good", title: t("iss.revealed") })
     } catch (e) {
@@ -158,6 +229,9 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
       <div className="seg issuer-tabs" role="tablist">
         <button role="tab" aria-selected={tab === "seal"} className={tab === "seal" ? "on" : ""} onClick={() => setTab("seal")}>
           {t("iss.tabSeal")}
+        </button>
+        <button role="tab" aria-selected={tab === "watch"} className={tab === "watch" ? "on" : ""} onClick={() => setTab("watch")}>
+          {t("iss.tabWatch")}
         </button>
         <button role="tab" aria-selected={tab === "reveal"} className={tab === "reveal" ? "on" : ""} onClick={() => setTab("reveal")}>
           {t("iss.tabReveal")}
@@ -218,10 +292,25 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                   <span className="pq-n">{s.code}</span>
                   <span className="grow ellipsis">{s.questions[0]}</span>
                   <Badge>{s.questions.length} Q</Badge>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    aria-pressed={backup.has(s.code)}
+                    onClick={() =>
+                      setBackup((b) => {
+                        const next = new Set(b)
+                        if (!next.delete(s.code)) next.add(s.code)
+                        return next
+                      })
+                    }
+                  >
+                    {backup.has(s.code) ? t("iss.role.backup") : t("iss.role.main")}
+                  </button>
                 </div>
               ))}
             </div>
           )}
+          {paper.sets.length > 1 && <span className="field-hint">{t("iss.roleHint")}</span>}
           <div className="row-between">
             <span className="muted small">{Number.isFinite(opensAtMs) ? fmtDateTime(opensAtMs) : ""}</span>
             <button className="btn btn-primary" disabled={!ready || busy} onClick={seal} title={wallet ? undefined : t("iss.needWallet")}>
@@ -282,6 +371,64 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
         </div>
       )}
 
+      {tab === "watch" && (
+        <section className="card stack">
+          <p className="muted">{t("iss.watch.lead")}</p>
+          <div className="row-gap">
+            <FileButton className="btn btn-secondary file-btn" accept="application/json,.json" onFile={loadWatch}>
+              <FileUp size={16} /> {t("iss.loadSalts")}
+            </FileButton>
+            {watching && (
+              <button className="btn btn-ghost" disabled={checking} onClick={() => check(watching)}>
+                {checking ? <Spinner /> : <RefreshCw size={16} />} {checking ? t("iss.watch.checking") : t("iss.watch.check")}
+              </button>
+            )}
+          </div>
+          {watching && (
+            <dl className="kv">
+              <dt>{t("w.exam")}</dt>
+              <dd>{watching.title ?? watching.examId}</dd>
+              <dt>{t("exam.opens")}</dt>
+              <dd>{fmtDateTime(watching.opensAtMs)}</dd>
+            </dl>
+          )}
+          {watching && watch && (
+            <div aria-live="polite" className="stack">
+              <div className={`callout ${watch.warning.advice === "clear" ? "" : watch.warning.advice === "watch" ? "callout-warn" : "callout-danger"}`} data-advice={watch.warning.advice}>
+                {watch.warning.advice === "clear" ? <ShieldCheck size={16} /> : <ShieldAlert size={16} />}
+                <div>
+                  <b>{t(`iss.watch.${watch.warning.advice}.t`)}</b>
+                  <div className="small">{t(`iss.watch.${watch.warning.advice}.d`)}</div>
+                </div>
+              </div>
+              <div className="paper">
+                {watch.warning.sets.map((s) => (
+                  <div key={s.code} className="pq" data-set={s.code} data-level={s.level}>
+                    <span className="pq-n">{s.code}</span>
+                    <Badge>{t(`iss.role.${s.role}`)}</Badge>
+                    <span className="grow small muted">{s.hits[0] ? t("iss.watch.best", { m: s.hits[0].matched, total: s.total, size: s.hits[0].size }) : `${s.total} Q`}</span>
+                    <Badge tone={LEVEL_TONE[s.level]}>{t(`iss.watch.level.${s.level}`)}</Badge>
+                  </div>
+                ))}
+              </div>
+              <div className="row-between">
+                <span className="muted small">
+                  {t("iss.watch.count", { n: watch.warning.reports })}
+                  {watch.warning.oversized > 0 && ` · ${t("iss.watch.oversized", { n: watch.warning.oversized })}`}
+                  {watch.capped && ` · ${t("iss.watch.capped")}`}
+                  {` · ${fmtWhen(watch.at)}`}
+                </span>
+                {matchedKeys(watch.warning).length > 0 && !kept && (
+                  <button className="btn btn-secondary btn-sm" disabled={!wallet || busy} onClick={keepMatched} title={wallet ? undefined : t("iss.needWallet")}>
+                    {busy ? <Spinner /> : null} {t("iss.watch.keep")}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       {tab === "reveal" && (
         <section className="card stack">
           <p className="muted">{t("iss.revealLead")}</p>
@@ -302,6 +449,32 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                 <dt>{t("iss.csv")}</dt>
                 <dd>{loaded.sets.map((s) => `${s.code} (${s.questions.length})`).join(", ")}</dd>
               </dl>
+              {loaded.sets.length > 1 && (
+                <fieldset className="field">
+                  <legend className="field-label">{t("iss.used")}</legend>
+                  <span className="field-hint">{t("iss.usedHint")}</span>
+                  {loaded.sets.map((s) => (
+                    <label key={s.code} className="row-gap">
+                      <input
+                        type="checkbox"
+                        checked={!unused.has(s.code)}
+                        disabled={!!revealed}
+                        onChange={() =>
+                          setUnused((u) => {
+                            const next = new Set(u)
+                            if (!next.delete(s.code)) next.add(s.code)
+                            return next
+                          })
+                        }
+                      />
+                      <span>
+                        {s.code} ({s.questions.length}){s.role === "backup" ? ` · ${t("iss.role.backup")}` : ""}
+                      </span>
+                    </label>
+                  ))}
+                  {unused.size >= loaded.sets.length && <span className="bad small">{t("iss.needUsed")}</span>}
+                </fieldset>
+              )}
               {now < loaded.opensAtMs && <div className="callout callout-warn">{t("iss.tooEarly", { t: fmtDuration(loaded.opensAtMs - now) })}</div>}
               {revealed ? (
                 <div className="callout">
@@ -312,7 +485,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                   </div>
                 </div>
               ) : (
-                <button className="btn btn-primary" disabled={!wallet || busy || now < loaded.opensAtMs || now > loaded.opensAtMs + 30 * DAY_MS} onClick={reveal}>
+                <button className="btn btn-primary" disabled={!wallet || busy || unused.size >= loaded.sets.length || now < loaded.opensAtMs || now > loaded.opensAtMs + 30 * DAY_MS} onClick={reveal}>
                   {busy ? <Spinner /> : <Unlock size={16} />} {busy ? t("iss.revealing") : t("iss.revealNow")}
                 </button>
               )}

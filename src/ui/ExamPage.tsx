@@ -52,6 +52,8 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
   }, [x.witnesses, x.verdicts, x.hasPaper, t])
 
   const leaks = rows.filter((r) => r.d.kind === "leak")
+  // reports that matched only a withdrawn paper: real, but the exam was held on a different one
+  const caught = rows.filter((r) => r.d.kind === "caught")
   const counts = { before: rows.filter((r) => r.v?.before).length, late: rows.filter((r) => r.d.kind === "late").length, leak: leaks.length }
   const filtered = rows.filter((r) => (filter === "all" ? true : filter === "leak" ? r.d.kind === "leak" : filter === "before" ? r.v?.before : r.d.kind === "late"))
   const firstLeak = leaks[0]
@@ -61,7 +63,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
   // a NEET-sized paper is hundreds of questions: show the first ones plus anything that leaked or
   // doesn't match its seal, and let people expand the rest
   const [showAllPaper, setShowAllPaper] = useState(false)
-  const allPaper = x.paper.map((q) => ({ q, hits: leaks.filter((r) => r.v!.matches.some((m) => m.set === q.set && m.index === q.index)).length }))
+  const allPaper = x.paper.map((q) => ({ q, hits: [...leaks, ...caught].filter((r) => r.v!.matches.some((m) => m.set === q.set && m.index === q.index)).length }))
   const paperRows = showAllPaper || allPaper.length <= 60 ? allPaper : allPaper.filter(({ q, hits }, i) => i < 30 || hits > 0 || !q.sealed)
 
   // a paper that arrives while the page is open is revealed question by question, slower than on a fresh load
@@ -129,7 +131,9 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
           ? t("mean.judging")
           : firstLeak?.v
           ? t("mean.leak", { n: firstLeak.v.matches.length, t: fmtDuration(firstLeak.v.deadlineMs - firstLeak.v.witnessedAtMs) })
-          : t("mean.clean")
+          : caught.length
+            ? t("mean.caught", { n: caught.length })
+            : t("mean.clean")
     : !opened
       ? t("mean.openUpcoming", { time: timeStr })
       : x.hasPaper
@@ -463,6 +467,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
                     {q.set}-Q{q.index}
                   </span>
                   <span className="grow">{q.text}</span>
+                  {q.withdrawn && <Tag tone="warn">{t("exam.withdrawn")}</Tag>}
                   {hits > 0 && (
                     <Tag tone="danger">
                       {t("exam.heldEarly")} {hits}
