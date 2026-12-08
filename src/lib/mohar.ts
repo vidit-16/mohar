@@ -10,7 +10,7 @@ import { bytes32, i32, str, u64 } from "@arkiv-network/sdk/attr"
 import { tiramisu } from "@arkiv-network/sdk/chains"
 import { and, eq, gte } from "@arkiv-network/sdk/query"
 import { type Address, fallback, type Hex, hexToBytes, http, webSocket } from "viem"
-import { commitHash, questionHash, randomSalt, rootHash, splitQuestions } from "./hash"
+import { commitHash, packNear, questionHash, randomSalt, rootHash, splitQuestions } from "./hash"
 import { type CommitPayload, deadlineOf, type ExamSpec, groupExams, judge, matchKind, newOpenExamId, openReveals, type OpenExamPayload, packBatches, type RevealPayload, type Row, type SealSecrets, sameAddr, type WitnessPayload } from "./rules"
 
 export * from "./rules"
@@ -147,10 +147,13 @@ export async function createOpenExam(wallet: WalletArkivClient, input: { title: 
 }
 
 export async function witnessPaper(wallet: WalletArkivClient, examId: string, paper: string) {
-  const hashes = splitQuestions(paper).map(questionHash)
+  const questions = splitQuestions(paper)
+  const hashes = questions.map(questionHash)
   if (hashes.length === 0) throw new Error("Paste at least one question")
+  // fingerprints that let a copy with one wrong word still match; left out when no question is long enough
+  const near = packNear(questions)
   return wallet.createEntity({
-    payload: jsonToPayload({ v: 1, hashes } satisfies WitnessPayload),
+    payload: jsonToPayload({ v: 1, hashes, ...(near ? { near } : {}) } satisfies WitnessPayload),
     contentType: "application/json",
     attributes: {
       project: str(PROJECT),

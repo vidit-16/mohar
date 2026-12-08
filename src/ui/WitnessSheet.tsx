@@ -190,6 +190,7 @@ export function WitnessSheet({ open, onClose, examId, examTitle, deadlineMs, onS
               </ul>
               <p className="muted small">{t("w.private")}</p>
               <p className="muted small">{t("w.willWriteNote")}</p>
+              <p className="muted small">{t("w.nearNote")}</p>
             </details>
           )}
 

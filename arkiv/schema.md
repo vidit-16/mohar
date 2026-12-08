@@ -59,7 +59,9 @@ If several entries share an ID, the **first one created wins** and later ones ar
 | `project`, `type`, `exam_id` | str |
 | `n_q` | i32 |
 
-Payload: `{ v, hashes: [sha256(normalise(q))] }`. **Hashes only**; the pasted text never leaves the device.
+Payload: `{ v, hashes: [sha256(normalise(q))], near? }`. **Hashes only**; the pasted text never leaves the device.
+
+`near` is one hex string of 16-character fingerprints. For every question of 8 or more words there is one per word: the first 8 bytes of `sha256` of the normalised question with that word left out. A word containing a digit is never the one left out. Fingerprints are added question by question until 80,000 characters are used.
 Flags: `readonly`, `permissionlessExtension`. The witness keeps ownership, so they can withdraw (the deletion is itself on chain).
 Expiry: 14 days. Anyone can press "Keep alive" to add 14 days, so a disputed claim stays up through a hearing without the original witness.
 
@@ -99,6 +101,7 @@ Live updates use `watchEntityEvents` on a `webSocket()` transport with no `fromB
 - **deadline** = the earlier of `opens_at_ms` and the block time of the reveal. An exam body that announces a later start than the real one can't make late witnesses look early.
 - A witness is **before** if its block time is earlier than the deadline. Self-reported times are never used.
 - A witness question **matches** official question *k* if `sha256(normalise(q))` equals `sha256(normalise(revealed_k))` **and** `sha256(salt_k | normalise(revealed_k))` equals sealed commit *k*.
+- A witness question is **one word off** official question *k* (same seal check) if the two share a `near` fingerprint, or the full hash of one, cut to 8 bytes, is a fingerprint of the other. That covers one changed, missing or added word. It counts as a match and is always labelled as one word off.
 - Open exams have no reveal, so the checker pastes the official paper (published after every major exam). It's hashed and compared on their device; nothing is written.
 
 `normalise` = NFKC, lowercase, strip a leading question number, collapse every run of non letter/digit/mark characters to a space. `\p{M}` keeps Devanagari matras, so मोहर and मेहर stay different.

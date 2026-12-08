@@ -1,6 +1,6 @@
 import type { Hex } from "viem"
 import { questionHash } from "./hash"
-import type { Row, SealSecrets, SetRole, WitnessPayload } from "./rules"
+import { heldBy, holds, type Row, type SealSecrets, type SetRole } from "./rules"
 
 // Early warning: before the exam, the exam body checks the public reports against the paper it still holds in
 // private. Nothing is written or sent; the salts file never leaves the device that runs this.
@@ -22,7 +22,8 @@ export const RULE = {
 } as const
 
 export type Level = "clear" | "watch" | "alert"
-export type ReportHit = { key: Hex; size: number; matched: number; coverage: number; precision: number; level: Level; oversized: boolean }
+/** matched counts questions held word for word or one word off; near is how many of those were one word off */
+export type ReportHit = { key: Hex; size: number; matched: number; near: number; coverage: number; precision: number; level: Level; oversized: boolean }
 export type SetCheck = { code: string; role: SetRole; total: number; level: Level; hits: ReportHit[] }
 export type Advice = "clear" | "watch" | "switch" | "cancel"
 export type Warning = { sets: SetCheck[]; reports: number; oversized: number; advice: Advice }
@@ -39,19 +40,24 @@ export function reportLevel(matched: number, size: number, total: number, rule: 
 }
 
 export function checkReports(secrets: SealSecrets, witnesses: Row[], rule: typeof RULE = RULE): Warning {
-  const reports = witnesses.map((w) => ({ key: w.key, hashes: new Set((w.json as WitnessPayload | null)?.hashes ?? []) }))
+  const reports = witnesses.map((w) => ({ key: w.key, held: heldBy(w) }))
   const tooBig = new Set<Hex>()
   const sets = secrets.sets.map((set): SetCheck => {
-    const own = new Set(set.questions.map(questionHash))
+    const own = new Map(set.questions.map((q) => [questionHash(q), q]))
     const total = own.size
     const hits: ReportHit[] = []
     for (const r of reports) {
       let matched = 0
-      for (const h of own) if (r.hashes.has(h)) matched++
-      const size = r.hashes.size
+      let near = 0
+      for (const [h, q] of own) {
+        const how = holds(r.held, q, h)
+        if (how !== "none") matched++
+        if (how === "near") near++
+      }
+      const size = r.held.hashes.size
       const { level, oversized } = reportLevel(matched, size, total, rule)
       if (oversized) tooBig.add(r.key)
-      if (matched > 0) hits.push({ key: r.key, size, matched, coverage: matched / total, precision: size ? matched / size : 0, level, oversized })
+      if (matched > 0) hits.push({ key: r.key, size, matched, near, coverage: matched / total, precision: size ? matched / size : 0, level, oversized })
     }
     hits.sort((a, b) => b.matched - a.matched)
     return { code: set.code, role: set.role ?? "main", total, level: hits.reduce<Level>((l, h) => worse(l, h.level), "clear"), hits }

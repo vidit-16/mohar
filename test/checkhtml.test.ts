@@ -14,6 +14,8 @@ const SAFE = [
   /^paper\.every\(/,
   /^before \? "before" : "after"$/,
   /^verdict$/,
+  // a fixed note built from literals only
+  /^off$/,
   /^s$/,
   /^summary\.map\(/,
   /^rows\.join\(/,

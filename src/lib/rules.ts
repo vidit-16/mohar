@@ -1,9 +1,10 @@
 import type { Address, Hex } from "viem"
-import { commitHash, questionHash, splitQuestions } from "./hash"
+import { commitHash, nearPrints, questionHash, shortHash, splitQuestions, unpackNear } from "./hash"
 
 export type CommitPayload = { v: 1; title: string; commits: Hex[] }
 export type RevealPayload = { v: 1; salts: Hex[]; questions: string[] }
-export type WitnessPayload = { v: 1; hashes: Hex[] }
+// near: short fingerprints of each question with one word left out (see nearPrints), packed into one string
+export type WitnessPayload = { v: 1; hashes: Hex[]; near?: string }
 export type OpenExamPayload = { v: 1; title: string; notice?: string }
 
 // main: printed for the exam. backup: sealed alongside it, used only if the main paper is reported before the bell.
@@ -116,7 +117,31 @@ export type Verdict = {
   witnessedAtMs: number
   deadlineMs: number
   before: boolean
+  /** every official question the witness held, word for word or one word off */
   matches: PaperQuestion[]
+  /** the ones in matches that were one word off */
+  near: PaperQuestion[]
+}
+
+// What one report holds, in the three forms a question can be matched by.
+export type Held = { hashes: Set<Hex>; short: Set<string>; near: Set<string> }
+
+export function heldBy(witness: Row): Held {
+  const p = witness.json as WitnessPayload | null
+  const hashes = new Set((Array.isArray(p?.hashes) ? p.hashes : []).filter((h): h is Hex => typeof h === "string"))
+  return { hashes, short: new Set([...hashes].map(shortHash)), near: unpackNear(p?.near) }
+}
+
+/**
+ * How a report holds one official question: word for word, one word off, or not at all.
+ * One word off covers a changed word (both copies share the fingerprint that skips it), a word missing from the
+ * report (its full hash is one of the question's fingerprints) and a word added to it (the other way round).
+ */
+export function holds(held: Held, text: string, hash: Hex = questionHash(text)): "exact" | "near" | "none" {
+  if (held.hashes.has(hash)) return "exact"
+  if (held.near.has(shortHash(hash))) return "near"
+  for (const f of nearPrints(text)) if (held.near.has(f) || held.short.has(f)) return "near"
+  return "none"
 }
 
 /**
@@ -128,13 +153,23 @@ export function deadlineOf(opensAtMs: number, publishedAtMs?: number) {
 }
 
 export function judge(witness: Row, witnessedAtMs: number, deadlineMs: number, paper: PaperQuestion[]): Verdict {
-  const hashes = new Set((witness.json as WitnessPayload | null)?.hashes ?? [])
+  const held = heldBy(witness)
+  const matches: PaperQuestion[] = []
+  const near: PaperQuestion[] = []
+  for (const q of paper) {
+    if (!q.sealed) continue
+    const how = holds(held, q.text, q.hash)
+    if (how === "none") continue
+    matches.push(q)
+    if (how === "near") near.push(q)
+  }
   return {
     witness,
     witnessedAtMs,
     deadlineMs,
     before: witnessedAtMs < deadlineMs,
-    matches: paper.filter((q) => q.sealed && hashes.has(q.hash)),
+    matches,
+    near,
   }
 }
 

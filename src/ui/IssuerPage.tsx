@@ -406,7 +406,7 @@ export function IssuerPage({ homeHref }: { homeHref: string }) {
                   <div key={s.code} className="pq" data-set={s.code} data-level={s.level}>
                     <span className="pq-n">{s.code}</span>
                     <Badge>{t(`iss.role.${s.role}`)}</Badge>
-                    <span className="grow small muted">{s.hits[0] ? t("iss.watch.best", { m: s.hits[0].matched, total: s.total, size: s.hits[0].size }) : `${s.total} Q`}</span>
+                    <span className="grow small muted">{s.hits[0] ? t("iss.watch.best", { m: s.hits[0].matched, total: s.total, size: s.hits[0].size }) + (s.hits[0].near ? ` · ${t("iss.watch.near", { n: s.hits[0].near })}` : "") : `${s.total} Q`}</span>
                     <Badge tone={LEVEL_TONE[s.level]}>{t(`iss.watch.level.${s.level}`)}</Badge>
                   </div>
                 ))}

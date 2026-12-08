@@ -22,6 +22,27 @@ export const normalise = (t) =>
 export const lines = (t) => t.split(/\r?\n/).map((l) => l.trim()).filter((l) => normalise(l))
 const same = (a, b) => a?.toLowerCase() === b?.toLowerCase()
 
+// Near matches: questions of 8+ words also get a 16-character fingerprint per word, taken with that word left out
+// (never a number). A report holds a question "one word off" when the two share such a fingerprint, or when the
+// full hash of one is a fingerprint of the other (a word missing or added).
+export const nearPrints = (t) => {
+  const words = normalise(t).split(" ")
+  if (words.length < 8) return []
+  return [...new Set(words.flatMap((w, i) => (/\p{N}/u.test(w) ? [] : [sha([...words.slice(0, i), ...words.slice(i + 1)].join(" ")).slice(2, 18)])))]
+}
+export const heldBy = (payload) => {
+  const hashes = new Set((Array.isArray(payload?.hashes) ? payload.hashes : []).filter((h) => typeof h === "string"))
+  const near = new Set()
+  const packed = payload?.near
+  if (typeof packed === "string" && /^[0-9a-f]*$/.test(packed)) for (let i = 0; i + 16 <= packed.length; i += 16) near.add(packed.slice(i, i + 16))
+  return { hashes, short: new Set([...hashes].map((h) => h.slice(2, 18))), near }
+}
+export const holds = (held, q) => {
+  if (held.hashes.has(q.hash)) return "exact"
+  if (held.near.has(q.hash.slice(2, 18))) return "near"
+  return q.prints.some((f) => held.near.has(f) || held.short.has(f)) ? "near" : "none"
+}
+
 export async function domainIssuers(input) {
   const domain = input.trim().toLowerCase().slice(0, 300).replace(/^https?:\/\//, "").split(/[/?#]/, 1)[0].replace(/\.$/, "")
   if (!/^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/.test(domain)) throw new Error(`not a valid domain: ${input}`)
@@ -85,13 +106,13 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
       const sealed = json(commits.find((c) => attr(c, "set_code") === attr(r, "set_code")))?.commits ?? []
       // a set revealed as "withdrawn" was sealed but not used at the exam (a backup, or a paper pulled after a report)
       const withdrawn = attr(r, "paper") === "withdrawn"
-      p.questions.forEach((q, i) => paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`), withdrawn }))
+      p.questions.forEach((q, i) => paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: sha(normalise(q)), prints: nearPrints(q), ok: sealed[i] === sha(`${p.salts[i]}|${normalise(q)}`), withdrawn }))
     }
   } else if (entry) {
     kind = "open"
     title = json(entry)?.title ?? examId
     opensAt = Number(BigInt(attr(entry, "opens_at_ms")))
-    if (paperText) paper = lines(paperText).map((q, i) => ({ id: `Q${i + 1}`, hash: sha(normalise(q)), ok: true }))
+    if (paperText) paper = lines(paperText).map((q, i) => ({ id: `Q${i + 1}`, hash: sha(normalise(q)), prints: nearPrints(q), ok: true }))
   } else {
     return { kind: "none", examId }
   }
@@ -104,12 +125,16 @@ export async function verdicts(examId, { trusted = [DEFAULT_ISSUER], paperText }
   const judged = []
   for (const w of witnesses) {
     const at = await timeOf(w.createdAt)
-    const hashes = new Set(json(w)?.hashes ?? [])
-    const matched = paper.filter((q) => q.ok && hashes.has(q.hash))
+    const held = heldBy(json(w))
+    const hashes = held.hashes
+    const how = new Map(paper.filter((q) => q.ok).map((q) => [q, holds(held, q)]))
+    const matched = paper.filter((q) => how.has(q) && how.get(q) !== "none")
     const hits = matched.map((q) => q.id)
+    // the hits that were one word off, not word for word
+    const near = matched.filter((q) => how.get(q) === "near").map((q) => q.id)
     // "caught": every match is on a withdrawn paper, so the exam itself was held on one nobody reported
     const verdict = at >= deadline ? "late" : !paper.length ? "waiting" : !hits.length ? "no-match" : matched.every((q) => q.withdrawn) ? "caught" : "leak"
-    judged.push({ key: w.key, creator: w.creator, at, before: at < deadline, total: hashes.size, hits, verdict })
+    judged.push({ key: w.key, creator: w.creator, at, before: at < deadline, total: hashes.size, hits, near, verdict })
   }
   return {
     kind, examId, title, opensAt, deadline,
@@ -157,7 +182,8 @@ async function main() {
 `)
   const words = { late: "too late", waiting: "waiting for paper", "no-match": "no match" }
   for (const w of v.witnesses) {
-    const verdict = w.verdict === "leak" ? `LEAK ${printable(w.hits.join(", "))}` : w.verdict === "caught" ? `CAUGHT ON WITHDRAWN PAPER ${printable(w.hits.join(", "))}` : words[w.verdict]
+    const off = w.near.length ? ` (one word off: ${printable(w.near.join(", "))})` : ""
+    const verdict = w.verdict === "leak" ? `LEAK ${printable(w.hits.join(", "))}${off}` : w.verdict === "caught" ? `CAUGHT ON WITHDRAWN PAPER ${printable(w.hits.join(", "))}${off}` : words[w.verdict]
     console.log(`${w.key.slice(0, 12)}… ${w.creator.slice(0, 10)}… ${new Date(w.at).toISOString()} ${w.before ? "BEFORE" : "AFTER"}: ${verdict}`)
   }
 }

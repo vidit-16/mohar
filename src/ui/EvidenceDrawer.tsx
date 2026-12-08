@@ -80,6 +80,7 @@ export function EvidenceDrawer({ row, verdict, hasPaper, examTitle, msLeft, onCl
                 <li key={`${m.set}${m.index}`}>
                   <Badge tone="danger">{m.set ? `${m.set}-Q${m.index}` : `Q${m.index}`}</Badge>
                   <span>{m.text}</span>
+                  {verdict.near.includes(m) && <Badge tone="warn">{t("ev.near")}</Badge>}
                 </li>
               ))}
             </ul>

@@ -81,7 +81,7 @@ describe("openExamFrom", () => {
 
 describe("verdict wording keys", () => {
   const t = (k: string) => k
-  const v = { witness: row({}), witnessedAtMs: 1, deadlineMs: 2, before: true, matches: [] }
+  const v = { witness: row({}), witnessedAtMs: 1, deadlineMs: 2, before: true, matches: [], near: [] }
   const hit = { set: "A", index: 1, text: "", hash: "0x" as const, sealed: true }
   it.each([
     ["checking", undefined, true, { tone: "neutral", title: "v.checking", short: "…", explain: "" }],

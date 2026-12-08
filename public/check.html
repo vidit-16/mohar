@@ -92,6 +92,26 @@ const normalise = (t) =>
 const lines = (t) => t.split(/\r?\n/).map((l) => l.trim()).filter((l) => normalise(l))
 const same = (a, b) => a?.toLowerCase() === b?.toLowerCase()
 const sha = async (s) => "0x" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("")
+// one fingerprint per word of a question of 8+ words, taken with that word left out (never a number)
+const nearPrints = async (t) => {
+  const words = normalise(t).split(" ")
+  if (words.length < 8) return []
+  const out = new Set()
+  for (const [i, w] of words.entries()) if (!/\p{N}/u.test(w)) out.add((await sha([...words.slice(0, i), ...words.slice(i + 1)].join(" "))).slice(2, 18))
+  return [...out]
+}
+const heldBy = (payload) => {
+  const hashes = new Set((Array.isArray(payload?.hashes) ? payload.hashes : []).filter((h) => typeof h === "string"))
+  const near = new Set()
+  const packed = payload?.near
+  if (typeof packed === "string" && /^[0-9a-f]*$/.test(packed)) for (let i = 0; i + 16 <= packed.length; i += 16) near.add(packed.slice(i, i + 16))
+  return { hashes, short: new Set([...hashes].map((h) => h.slice(2, 18))), near }
+}
+const holds = (held, q) => {
+  if (held.hashes.has(q.hash)) return "exact"
+  if (held.near.has(q.hash.slice(2, 18))) return "near"
+  return q.prints.some((f) => held.near.has(f) || held.short.has(f)) ? "near" : "none"
+}
 const attr = (e, name) => e.attributes?.find((a) => a.name === name)?.value
 const json = (e) => {
   try {
@@ -161,7 +181,7 @@ async function check(examId, issuer, domainInput, paperText, RPC) {
       const p = json(r)
       const sealed = json(commits.find((c) => attr(c, "set_code") === attr(r, "set_code")))?.commits ?? []
       for (const [i, q] of (p?.questions ?? []).entries()) {
-        paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: await sha(normalise(q)), ok: sealed[i] === (await sha(`${p.salts[i]}|${normalise(q)}`)) })
+        paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: await sha(normalise(q)), prints: await nearPrints(q), ok: sealed[i] === (await sha(`${p.salts[i]}|${normalise(q)}`)), withdrawn: attr(r, "paper") === "withdrawn" })
       }
     }
     summary.push(`Sealed exam: <b>${commits.length}</b> set(s) by <span class="mono">${trusted.map(esc).join(", ")}</span>. ${forged.length} look-alike seal(s) from other wallets ignored.`)
@@ -169,7 +189,7 @@ async function check(examId, issuer, domainInput, paperText, RPC) {
   } else if (entry) {
     opensAt = Number(BigInt(attr(entry, "opens_at_ms")))
     summary.push(`Open exam (no official seal), added by <span class="mono">${esc(entry.creator)}</span>.`)
-    for (const [i, q] of lines(paperText).entries()) paper.push({ id: `Q${i + 1}`, hash: await sha(normalise(q)), ok: true })
+    for (const [i, q] of lines(paperText).entries()) paper.push({ id: `Q${i + 1}`, hash: await sha(normalise(q)), prints: await nearPrints(q), ok: true })
     summary.push(paper.length ? `Checking against the ${paper.length} question(s) you pasted.` : "Paste the official paper above to check witnesses against it.")
   } else {
     return `<section><p>Nothing found on Arkiv for <b>${esc(examId)}</b>. Check the ID.</p></section>`
@@ -184,10 +204,15 @@ async function check(examId, issuer, domainInput, paperText, RPC) {
   const rows = []
   for (const w of witnesses) {
     const at = await timeOf(w.createdAt)
-    const hashes = new Set(json(w)?.hashes ?? [])
-    const hits = paper.filter((q) => q.ok && hashes.has(q.hash)).map((q) => q.id)
+    const held = heldBy(json(w))
+    const matched = paper.filter((q) => q.ok).map((q) => ({ q, how: holds(held, q) })).filter((m) => m.how !== "none")
+    // "~" marks a question held one word off, not word for word
+    const hits = matched.map((m) => (m.how === "near" ? `${m.q.id}~` : m.q.id))
+    const off = matched.some((m) => m.how === "near") ? ` <span class="muted">(~ one word off)</span>` : ""
+    // every match on a withdrawn set: the paper was sealed but not used, so the exam itself was held on a clean one
+    const caught = matched.length > 0 && matched.every((m) => m.q.withdrawn)
     const before = at < deadline
-    const verdict = !before ? `<span class="muted">too late</span>` : !paper.length ? `<span class="muted">waiting for the paper</span>` : hits.length ? `<span class="leak">LEAK: ${hits.map(esc).join(", ")}</span>` : `<span class="ok">no match</span>`
+    const verdict = !before ? `<span class="muted">too late</span>` : !paper.length ? `<span class="muted">waiting for the paper</span>` : caught ? `<span class="leak">CAUGHT ON WITHDRAWN PAPER: ${hits.map(esc).join(", ")}</span>${off}` : hits.length ? `<span class="leak">LEAK: ${hits.map(esc).join(", ")}</span>${off}` : `<span class="ok">no match</span>`
     rows.push(`<tr><td class="mono">${esc(w.key.slice(0, 12))}…<br><span class="muted">${esc(w.creator.slice(0, 10))}…</span></td><td>${time(at)}<br><span class="muted">block ${BigInt(w.createdAt)}</span></td><td>${before ? "before" : "after"}</td><td>${verdict}</td></tr>`)
   }
   return `<section>${summary.map((s) => `<p>${s}</p>`).join("")}</section>

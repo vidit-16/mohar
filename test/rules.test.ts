@@ -110,7 +110,7 @@ describe("newOpenExamId", () => {
 
 describe("verdict wording", () => {
   const t = (k: string, v?: Record<string, unknown>) => `${k}${v ? JSON.stringify(v) : ""}`
-  const base = { witness: row({}), witnessedAtMs: 1, deadlineMs: 2, before: true, matches: [] }
+  const base = { witness: row({}), witnessedAtMs: 1, deadlineMs: 2, before: true, matches: [], near: [] }
   it("covers each state", () => {
     expect(describeVerdict(t as never, undefined, true, 1).kind).toBe("checking")
     expect(describeVerdict(t as never, { ...base, before: false }, true, 1)).toMatchObject({ kind: "late", tone: "warn" })
