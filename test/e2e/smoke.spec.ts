@@ -181,10 +181,10 @@ test("issuer console validates the paper and won't reveal early", async ({ page 
   await page.getByRole("button", { name: "Use this browser's wallet" }).click()
   await page.getByPlaceholder("UPPSC Prelims 2026, Shift 1").fill("E2E Paper")
   await page.locator('input[type="datetime-local"]').fill("2030-01-01T10:00")
-  await page.locator("textarea").fill("set,question\nA-en,One?\nA-hi,एक?\nA-en,Two?")
+  await page.locator("textarea").first().fill("set,question\nA-en,One?\nA-hi,एक?\nA-en,Two?")
   await expect(page.getByText("3 questions in this paper")).toBeVisible()
   await expect(seal).toBeEnabled()
-  await page.locator("textarea").fill("question\nno header")
+  await page.locator("textarea").first().fill("question\nno header")
   await expect(page.getByText(/First line must be/)).toBeVisible()
   await expect(seal).toBeDisabled()
 

@@ -6,7 +6,7 @@ import { useExam } from "../hooks/useExam"
 import { useT } from "../i18n"
 import { examHref, navigate } from "../router"
 import { normalise, questionHash } from "../lib/hash"
-import { DAY_MS, type Exam, examOutcome, examsFrom, groupExams, ISSUERS, openExamFrom, openExamsSince, type Outcome, witnessStats } from "../lib/mohar"
+import { DAY_MS, type Exam, examFrom, examOutcome, examsFrom, groupExams, ISSUERS, openExamEntries, openExamFrom, openExamsSince, type Outcome, witnessStats } from "../lib/mohar"
 import { keep, kept } from "../lib/keep"
 import { AddExamSheet } from "./AddExamSheet"
 import { LacSeal, SealOutline } from "./brand"
@@ -14,7 +14,7 @@ import { LeakCard } from "./LeakCard"
 import { loadingCard } from "./leakCardLoading"
 import { errText, fmtClock, fmtDuration, fmtWhen, REPO, shownTitle } from "./format"
 import { Empty, Skeleton, Tag } from "./primitives"
-import { DEMO_EXAM, tourHref } from "./tourSteps"
+import { DEMO_EXAM, OPEN_DEMO, tourHref } from "./tourSteps"
 
 // a synthetic paper picked from a sealed bank on testnet, with an early report, an insider report and a late one
 const DEMO_BANK = "TEST-BANK-12090323"
@@ -34,8 +34,12 @@ export function Home({ issuer, issuerName }: { issuer: Address; issuerName: stri
 
   const load = () => {
     const since = Date.now() - 30 * DAY_MS
-    Promise.all([examsFrom(reader, issuer, since), openExamsSince(reader, since)])
-      .then(([commits, entries]) => {
+    // the demo exams are older than the window but are what a first visit should find, so they're always added
+    const once = <T extends { key: string }>(rs: T[]) => [...new Map(rs.map((r) => [r.key, r])).values()]
+    Promise.all([examsFrom(reader, issuer, since), openExamsSince(reader, since), examFrom(reader, issuer, DEMO_EXAM), openExamEntries(reader, OPEN_DEMO)])
+      .then(([recent, recentOpen, demo, openDemo]) => {
+        const commits = once([...recent, ...demo])
+        const entries = once([...recentOpen, ...openDemo])
         const s = groupExams(commits, issuer).sort((a, b) => b.opensAtMs - a.opensAtMs)
         const byId = new Map<string, typeof entries>()
         for (const e of entries) byId.set(String(e.attrs.exam_id), [...(byId.get(String(e.attrs.exam_id)) ?? []), e])

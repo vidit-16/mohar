@@ -294,7 +294,11 @@ export const commitsFor = (client: PublicArkivClient, examId: string) =>
 export const examsFrom = (client: PublicArkivClient, issuer: Address, sinceMs: number) =>
   rows(client, and([...base("paper_commit"), gte("opens_at_ms", u64(sinceMs))]), issuer)
 
-export const revealsFor = (client: PublicArkivClient, examId: string, issuer: Address) =>
+// one exam's seals from the issuer, whatever its date: the demo exams stay in the list after the 30-day window
+export const examFrom = (client: PublicArkivClient, issuer: Address, examId: string) =>
+  rows(client, and([...base("paper_commit"), eq("exam_id", str(examId))]), issuer)
+
+export const revealsFor =(client: PublicArkivClient, examId: string, issuer: Address) =>
   rows(client, and([...base("reveal"), eq("exam_id", str(examId))]), issuer)
 
 export const openExamsSince = (client: PublicArkivClient, sinceMs: number) =>
