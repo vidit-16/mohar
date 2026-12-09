@@ -7,6 +7,7 @@ import {
   type Exam,
   groupExams,
   judge,
+  completeRecords,
   examRecords,
   fastRecords,
   knownBlockTime,
@@ -77,20 +78,22 @@ export function useExam(examId: string, issuer: Address, pasted: PaperQuestion[]
   const load = useCallback(
     (version?: string) =>
       fastRecords(reader, examId, version)
+        .then((r) => completeRecords(reader, r, examId, issuer))
         .then(apply)
         .catch((e) => setError(errText(e))),
-    [examId, apply],
+    [examId, issuer, apply],
   )
 
   useEffect(() => {
     let current = true
     fastRecords(reader, examId)
+      .then((r) => completeRecords(reader, r, examId, issuer))
       .then((r) => current && apply(r))
       .catch((e) => current && setError(errText(e)))
     return () => {
       current = false
     }
-  }, [examId, apply])
+  }, [examId, issuer, apply])
 
   const loadMore = useCallback(async () => {
     if (!cursor) return

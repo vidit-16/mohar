@@ -323,6 +323,28 @@ export async function examRecords(client: PublicArkivClient, examId: string, cur
   }
 }
 
+// One page holds 200 records and anyone can add reports, so on a busy (or flooded) exam the exam body's own records
+// may not all be on the first page. These are read again by who wrote them, which nobody else can crowd out.
+export function withOwn(r: Records, own: Row[], entries: Row[]): Records {
+  const merge = (a: Row[], b: Row[]) => [...new Map([...a, ...b].map((x) => [x.key, x])).values()]
+  const of = (type: string) => own.filter((x) => x.attrs.type === type)
+  return {
+    ...r,
+    commits: merge(r.commits, of("paper_commit")),
+    reveals: merge(r.reveals, of("reveal")),
+    keys: merge(r.keys, of("key_reveal")),
+    custody: merge(r.custody, of("custody")),
+    custodyReveals: merge(r.custodyReveals, of("custody_reveal")),
+    entries: merge(r.entries, entries),
+  }
+}
+
+export async function completeRecords(client: PublicArkivClient, r: Records, examId: string, issuer: Address): Promise<Records> {
+  if (!r.next) return r
+  const [own, entries] = await Promise.all([rows(client, and([eq("project", str(PROJECT)), eq("exam_id", str(examId))]), issuer), openExamEntries(client, examId)])
+  return withOwn(r, own, entries)
+}
+
 // The same records through the site's 2s-cached /api/records, which also carries every block time, so a page needs
 // one fast request. Rows are rebuilt exactly as toRow builds them; if the endpoint is down the SDK reads Arkiv.
 type RawEntity = {
@@ -411,7 +433,7 @@ export const knownBlockTime = (block: bigint) => blockTimes.get(block)
 // "caught": reports matched only a paper the exam body had withdrawn, so the exam itself was held on a clean one.
 export type Outcome = { kind: "waiting" } | { kind: "clean" } | { kind: "leak"; n: number } | { kind: "caught"; n: number }
 export async function examOutcome(client: PublicArkivClient, examId: string, issuer: Address): Promise<Outcome> {
-  const r = await fastRecords(client, examId)
+  const r = await completeRecords(client, await fastRecords(client, examId), examId, issuer)
   const exam = groupExams(r.commits, issuer)[0]
   const reveals = r.reveals.filter((x) => sameAddr(x.creator, issuer))
   if (!exam || reveals.length === 0) return { kind: "waiting" }
