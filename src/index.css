@@ -401,6 +401,7 @@ a.exam-row:hover { background: var(--surface-2); border-radius: 10px; }
 .pq-versions summary { cursor: pointer; font-weight: 500; }
 .pq-versions .row-gap { margin-top: 8px; flex-wrap: wrap; }
 .pq-versions .input { flex: 1 1 140px; min-width: 0; }
+@media (max-width: 900px) { .pq:has(.pq-ans) { flex-wrap: wrap; } .pq:has(.pq-ans) .grow { flex-basis: calc(100% - 56px); } .pq:has(.pq-ans) .tag:first-of-type { margin-left: 56px; } }
 .pq-ans { display: block; margin-top: 2px; font-size: 0.8125rem; color: var(--text-3); }
 .pq-ans b { color: var(--text); font-weight: 600; }
 @media (max-width: 480px) { .pq { flex-wrap: wrap; padding: 10px 12px; } .pq .grow { flex-basis: calc(100% - 56px); } .pq .badge { margin-left: 56px; } }

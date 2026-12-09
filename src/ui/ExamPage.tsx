@@ -122,7 +122,7 @@ export function ExamPage({ examId, issuer, issuerName, source, domain, homeHref 
 
   // one self-checking HTML file with every record and verdict of this exam, built on this device
   const downloadPack = () => {
-    const html = packHtml({ exam, issuer, issuerName, reveals: x.reveals, witnesses: x.witnesses, times: x.times, verdicts: x.verdicts, deadlineMs: x.deadlineMs, pasted: sealed ? [] : pasted, partial: !!x.cursor, madeAtMs: Date.now(), site: "https://mohar.live", explorer: EXPLORER, rpc: RPC })
+    const html = packHtml({ exam, issuer, issuerName, reveals: x.reveals, witnesses: x.witnesses, times: x.times, verdicts: x.verdicts, deadlineMs: x.deadlineMs, pasted: sealed ? [] : pasted, paper: x.paper, keys: x.keys, custody: x.custody, suspects, partial: !!x.cursor, madeAtMs: now, site: "https://mohar.live", explorer: EXPLORER, rpc: RPC })
     const url = URL.createObjectURL(new Blob([html], { type: "text/html" }))
     const a = document.createElement("a")
     a.href = url

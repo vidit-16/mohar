@@ -111,6 +111,26 @@ describe("evidence pack", () => {
     expect(packHtml(build({ partial: true }))).toContain("first 3 reports only")
   })
 
+  it("adds the answer key, the source version and the custody log when the exam has them", () => {
+    const base = build()
+    const paper = openReveals(base.exam.sets, base.reveals).map((q, i) => ({ ...q, keySealed: true as const, answer: { text: i === 1 ? "<i>Pascal</i>" : "x", sealed: i !== 1 } }))
+    const custody = [
+      { step: 1, row: row({ key: "0xh1", createdAt: 11n }), holder: "Press <1>", sets: ["A"], sealed: true },
+      { step: 2, row: row({ key: "0xh2", createdAt: 21n }), sealed: false },
+    ]
+    const suspects = [{ ...custody[0], atMs: 1100, state: "possible" as const }, { ...custody[1], atMs: 2100, state: "unverified" as const }]
+    const html = packHtml({ ...base, paper, custody, suspects })
+    expect(html).toContain("1 of 5 published answers differ from the key sealed before the exam.")
+    expect(html).toContain("&lt;i&gt;Pascal&lt;/i&gt;")
+    expect(html).toContain("Press &lt;1&gt;")
+    expect(html).toContain("<b>1 of 2</b> holders")
+    expect(html).toContain("does not match its seal")
+    expect(html).toContain("custody handoff")
+    const plain = packHtml(base)
+    expect(plain).not.toContain("Chain of custody")
+    expect(plain).not.toContain("Answer key")
+  })
+
   it("carries the same matching rules as check.html", () => {
     const page = readFileSync(new URL("../public/check.html", import.meta.url), "utf8").replace(/\r\n/g, "\n")
     for (const name of ["normalise", "nearPrints", "heldBy", "holds"]) {

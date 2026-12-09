@@ -1,5 +1,5 @@
 import type { Address, Hex } from "viem"
-import { type Exam, matchKind, type PaperQuestion, type Row, type Verdict } from "./rules"
+import { type Exam, matchKind, type PaperQuestion, type Row, sourceOf, type Suspect, uniqueQuestions, type Verdict, type Handoff } from "./rules"
 
 // The evidence pack: one HTML file that holds every record of an exam, the verdicts, and a small checker that
 // recomputes those verdicts from the records inside the file, with no network. It is meant to be attached to a
@@ -17,6 +17,12 @@ export type PackInput = {
   deadlineMs: number
   /** the official paper someone pasted, for an exam with no seal */
   pasted: PaperQuestion[]
+  /** the revealed paper, with any published answers; and the answer-key records */
+  paper?: PaperQuestion[]
+  keys?: Row[]
+  /** the custody log, and (when a report held the paper) who it rules in and out */
+  custody?: Handoff[]
+  suspects?: Suspect[]
   /** more witnesses exist than this page has loaded */
   partial: boolean
   madeAtMs: number
@@ -38,6 +44,8 @@ export type PackData = {
   forged: PackRow[]
   reveals: PackRow[]
   witnesses: PackRow[]
+  keys: PackRow[]
+  custody: PackRow[]
   pasted: string[]
   recorded: Record<string, { before: boolean; hits: string[]; near: string[] }>
 }
@@ -74,6 +82,8 @@ export function packData(p: PackInput): PackData {
     forged: p.exam.forged.map(row),
     reveals: p.reveals.map(row),
     witnesses: [...p.witnesses].sort((a, b) => Number(a.createdAt - b.createdAt)).map(row),
+    keys: (p.keys ?? []).map(row),
+    custody: (p.custody ?? []).map((h) => row(h.row)),
     pasted: p.pasted.map((q) => q.text),
     recorded,
   }
@@ -188,12 +198,41 @@ export function packHtml(p: PackInput): string {
     .map((w) => {
       const v = D.recorded[w.key]
       const n = Array.isArray((w.json as { hashes?: unknown } | null)?.hashes) ? (w.json as { hashes: unknown[] }).hashes.length : 0
-      const result = !v ? "not judged" : !v.before ? "after the deadline: proves nothing" : !hasPaper ? "before the deadline; waiting for the paper" : v.hits.length ? `<span class="leak">before the deadline; holds ${v.hits.length} of its ${n}: ${esc(v.hits.map((h) => (v.near.includes(h) ? `${h}~` : h)).join(", "))}</span>` : "before the deadline; no question matches"
+      const full = verdictOf(p.witnesses.find((x) => x.key === w.key)!)
+      const from = full && full.before && p.paper ? sourceOf(full, p.paper).map((s) => `<br>Came from version <b>${esc(s.label ? `${s.label} (${s.set})` : s.set)}</b>: holds ${s.held} of the ${s.markers} questions that differ between versions.`).join("") : ""
+      const unique = full ? uniqueQuestions(full.matches) : 0
+      const result = !v ? "not judged" : !v.before ? "after the deadline: proves nothing" : !hasPaper ? "before the deadline; waiting for the paper" : v.hits.length ? `<span class="leak">before the deadline; holds ${unique} official question(s) in a report of ${n}: ${esc(v.hits.map((h) => (v.near.includes(h) ? `${h}~` : h)).join(", "))}</span>${from}` : "before the deadline; no question matches"
       return `<tr><td>${link("entity", w.key, `${w.key.slice(0, 18)}…`)}<br><span class="muted mono">wallet ${esc(w.creator)}</span></td><td>${esc(utc(w.timeMs))}<br><span class="muted">${esc(ist(w.timeMs))}</span></td><td>${link("block", w.block)}</td><td>${result}</td></tr>`
     })
     .join("")
 
-  const recordRows = [...D.commits.map((r) => ["seal", r] as const), ...D.reveals.map((r) => ["reveal", r] as const), ...D.witnesses.map((r) => ["report", r] as const), ...D.forged.map((r) => ["look-alike seal (ignored)", r] as const)]
+  const answered = (p.paper ?? []).filter((q) => q.keySealed)
+  const published = answered.filter((q) => q.answer)
+  const changed = published.filter((q) => !q.answer!.sealed)
+  const keySection = !answered.length
+    ? ""
+    : `<h2>Answer key</h2>
+<p>${
+        !published.length
+          ? `The answer key for ${answered.length} question(s) was sealed with the paper. It has not been published yet.`
+          : changed.length
+            ? `<span class="leak">${changed.length} of ${published.length} published answers differ from the key sealed before the exam.</span>`
+            : `All ${published.length} published answers are the ones sealed before the exam.`
+      }</p>
+${changed.length ? `<table><thead><tr><th>Question</th><th>Published answer</th><th>Check</th></tr></thead><tbody>${changed.map((q) => `<tr><td>${esc(qid(q))}</td><td>${esc(q.answer!.text)}</td><td class="leak">does not match the sealed answer</td></tr>`).join("")}</tbody></table>` : ""}`
+  const stateText: Record<string, string> = { possible: "held it before the first report", after: "received it after the first report", "other-version": "held a different version", unverified: "not verified" }
+  const custodySection = !p.custody?.length
+    ? ""
+    : `<h2>Chain of custody</h2>
+<p>Each handoff was sealed when it happened, so its time is its block's. The holder and sets were opened with the paper and are shown only where they match that seal.${p.suspects?.length ? ` The first report that held the paper narrows the possible source to <b>${p.suspects.filter((s) => s.state === "possible").length} of ${p.suspects.length}</b> holders. This rules holders out; it does not prove who leaked the paper.` : ""}</p>
+<table><thead><tr><th>Step</th><th>Sealed at (UTC)</th><th>Holder</th><th>Sets</th><th>Against the first report</th></tr></thead><tbody>${p.custody
+        .map((h) => {
+          const s = p.suspects?.find((x) => x.step === h.step)
+          return `<tr><td>${h.step}</td><td>${esc(utc(p.times.get(h.row.createdAt)))}</td><td>${h.sealed ? esc(h.holder) : p.custody!.some((x) => x.sealed) ? "does not match its seal" : "sealed, not opened yet"}</td><td>${h.sealed ? esc(h.sets!.join(", ")) : ""}</td><td>${s ? esc(stateText[s.state]) : ""}</td></tr>`
+        })
+        .join("")}</tbody></table>`
+
+  const recordRows = [...D.commits.map((r) => ["seal", r] as const), ...D.reveals.map((r) => ["reveal", r] as const), ...D.keys.map((r) => ["answer key", r] as const), ...D.custody.map((r) => ["custody handoff", r] as const), ...D.witnesses.map((r) => ["report", r] as const), ...D.forged.map((r) => ["look-alike seal (ignored)", r] as const)]
     .map(([kind, r]) => `<tr><td>${esc(kind)}${r.attrs.set_code !== undefined ? ` ${esc(r.attrs.set_code)}` : ""}${r.attrs.paper === "withdrawn" ? " (withdrawn)" : ""}</td><td>${link("entity", r.key)}</td><td class="mono">${esc(r.creator)}</td><td>${link("block", r.block)}</td><td>${esc(utc(r.timeMs))}</td></tr>`)
     .join("")
 
@@ -231,6 +270,8 @@ ${D.witnesses.length ? `<table><thead><tr><th>Record</th><th>Recorded at</th><th
 <h2>3. Official questions held before the exam</h2>
 ${matchedQs.length ? `<table><thead><tr><th>Question</th><th>Text, as revealed by the exam body</th></tr></thead><tbody>${matchedQs.map(([id, q]) => `<tr><td>${esc(id)}${q.withdrawn ? "<br><span class=\"muted\">withdrawn paper</span>" : ""}</td><td>${esc(q.text)}</td></tr>`).join("")}</tbody></table>` : `<p class="muted">None.</p>`}
 
+${keySection}
+${custodySection}
 <h2>4. Every record in this pack</h2>
 <table><thead><tr><th>Kind</th><th>Record key</th><th>Written by</th><th>Block</th><th>Block time (UTC)</th></tr></thead><tbody>${recordRows}</tbody></table>
 

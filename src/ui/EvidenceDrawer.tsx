@@ -3,7 +3,7 @@ import { useEffect, useState } from "react"
 import { useNow } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { burner } from "../lib/burner"
-import { keepAlive, type Row, type Source, type Verdict, type WitnessPayload } from "../lib/mohar"
+import { keepAlive, questionId, type Row, type Source, type Verdict, type WitnessPayload } from "../lib/mohar"
 import { errText, fmtDateTime, fmtDuration } from "./format"
 import { Badge, Mono, Sheet, Spinner } from "./primitives"
 import { canSpeak, speakAll } from "./speech"
@@ -31,6 +31,9 @@ export function EvidenceDrawer({ row, verdict, hasPaper, sources, examTitle, msL
   const n = (row.json as WitnessPayload | null)?.hashes?.length ?? 0
   const d = describe(t, verdict, hasPaper, n)
   const future = verdict ? verdict.deadlineMs > now : false
+  // a question held in several versions of the paper is listed once, from the version the copy came from if known
+  const from = new Set((sources ?? []).map((s) => s.set))
+  const shown = verdict ? [...new Map([...verdict.matches].sort((a, b) => Number(from.has(b.set)) - Number(from.has(a.set))).map((m) => [questionId(m), m])).values()].sort((a, b) => a.set.localeCompare(b.set) || a.index - b.index) : []
 
   const share = async () => {
     const url = new URL(location.href)
@@ -92,10 +95,10 @@ export function EvidenceDrawer({ row, verdict, hasPaper, sources, examTitle, msL
           <div data-tour="matches">
             <div className="row-between">
               <div className="field-label">{t("ev.matched")}</div>
-              {canSpeak() && <ReadAloud parts={[d.title, ...verdict.matches.map((m) => m.text)]} />}
+              {canSpeak() && <ReadAloud parts={[d.title, ...shown.map((m) => m.text)]} />}
             </div>
             <ul className="match-list">
-              {verdict.matches.map((m) => (
+              {shown.map((m) => (
                 <li key={`${m.set}${m.index}`}>
                   <Badge tone="danger">{m.set ? `${m.set}-Q${m.index}` : `Q${m.index}`}</Badge>
                   <span>{m.text}</span>

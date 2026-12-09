@@ -9,7 +9,7 @@ export function describe(t: ReturnType<typeof useT>["t"], v: Verdict | undefined
   if (!v.before) return { kind: "late", tone: "warn", title: t("v.late.t"), short: t("v.late.s"), explain: t("v.late.d") }
   // a question held in two versions of the paper (two languages, two regions) is one question
   const n = uniqueQuestions(v.matches)
-  const near = v.near.length > 0 ? ` ${t("v.near.d", { n: v.near.length })}` : ""
+  const near = v.near.length > 0 ? ` ${t("v.near.d", { n: uniqueQuestions(v.near) })}` : ""
   if (!hasPaper) return { kind: "wait", tone: "info", title: t("v.wait.t"), short: t("v.wait.s"), explain: t("v.wait.d") }
   // every match is on a paper the exam body withdrew: a real leak, caught before anyone sat it
   if (hasPaper && matchKind(v) === "caught")

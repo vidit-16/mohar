@@ -16,6 +16,11 @@ const SAFE = [
   /^verdict$/,
   // a fixed note built from literals only
   /^off$/,
+  // counts worked out on this page, never text from a record
+  /^key\.(sealed|published)$/,
+  /^s\.(held|markers)$/,
+  // built above from escaped pieces only
+  /^from$/,
   /^s$/,
   /^summary\.map\(/,
   /^rows\.join\(/,

@@ -112,6 +112,29 @@ const holds = (held, q) => {
   if (held.near.has(q.hash.slice(2, 18))) return "near"
   return q.prints.some((f) => held.near.has(f) || held.short.has(f)) ? "near" : "none"
 }
+const normaliseAnswer = (t) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim()
+function traceSource(paper, held) {
+  const groups = new Map()
+  for (const q of paper) {
+    const base = q.of ?? q.set
+    if (!groups.has(base)) groups.set(base, new Map())
+    const g = groups.get(base)
+    g.set(q.set, [...(g.get(q.set) ?? []), q])
+  }
+  const out = []
+  for (const [base, versions] of groups) {
+    if (versions.size < 2) continue
+    const byIndex = new Map()
+    for (const [set, qs] of versions) for (const q of qs) byIndex.set(q.index, new Map([...(byIndex.get(q.index) ?? []), [set, q]]))
+    const markers = [...byIndex].filter(([, m]) => m.size < versions.size || new Set([...m.values()].map((q) => q.hash)).size > 1).map(([i]) => i)
+    const score = [...versions.keys()].map((set) => ({ set, held: markers.filter((i) => byIndex.get(i).has(set) && held(byIndex.get(i).get(set))).length }))
+    const top = Math.max(...score.map((s) => s.held))
+    const leaders = score.filter((s) => s.held === top)
+    if (top === 0 || leaders.length !== 1) continue
+    out.push({ base, set: leaders[0].set, label: versions.get(leaders[0].set)[0].label, markers: markers.length, held: top })
+  }
+  return out
+}
 const attr = (e, name) => e.attributes?.find((a) => a.name === name)?.value
 const json = (e) => {
   try {
@@ -181,11 +204,26 @@ async function check(examId, issuer, domainInput, paperText, RPC) {
       const p = json(r)
       const sealed = json(commits.find((c) => attr(c, "set_code") === attr(r, "set_code")))?.commits ?? []
       for (const [i, q] of (p?.questions ?? []).entries()) {
-        paper.push({ id: `${attr(r, "set_code")}-Q${i + 1}`, hash: await sha(normalise(q)), prints: await nearPrints(q), ok: sealed[i] === (await sha(`${p.salts[i]}|${normalise(q)}`)), withdrawn: attr(r, "paper") === "withdrawn" })
+        paper.push({ set: attr(r, "set_code"), index: i + 1, of: attr(r, "version_of") && attr(r, "version_of") !== attr(r, "set_code") ? attr(r, "version_of") : undefined, label: attr(r, "label"), id: `${attr(r, "set_code")}-Q${i + 1}`, hash: await sha(normalise(q)), prints: await nearPrints(q), ok: sealed[i] === (await sha(`${p.salts[i]}|${normalise(q)}`)), withdrawn: attr(r, "paper") === "withdrawn" })
+      }
+    }
+    // the answer key: sealed with the paper, published later; every published answer is checked against its seal
+    const key = { sealed: 0, published: 0, changed: [] }
+    for (const c of commits) {
+      const keys = json(c)?.keys
+      if (!Array.isArray(keys)) continue
+      const set = attr(c, "set_code")
+      const pub = json(records.filter((e) => attr(e, "type") === "key_reveal" && trusted.some((t) => same(e.creator, t)) && attr(e, "set_code") === set).reduce((a, k) => (!a || BigInt(k.createdAt) > BigInt(a.createdAt) ? k : a), undefined) ?? {})
+      key.sealed += keys.length
+      for (const [i, k] of keys.entries()) {
+        if (typeof pub?.answers?.[i] !== "string") continue
+        key.published++
+        if (k !== (await sha(`${pub.salts?.[i]}|key|${normaliseAnswer(pub.answers[i])}`))) key.changed.push(`${set}-Q${i + 1}`)
       }
     }
     summary.push(`Sealed exam: <b>${commits.length}</b> set(s) by <span class="mono">${trusted.map(esc).join(", ")}</span>. ${forged.length} look-alike seal(s) from other wallets ignored.`)
     summary.push(paper.length ? `Paper revealed: <b class="${paper.every((q) => q.ok) ? "ok" : "leak"}">${paper.filter((q) => q.ok).length}/${paper.length}</b> questions match the seal.` : "Paper not revealed yet.")
+    if (key.sealed) summary.push(!key.published ? `Answer key: ${key.sealed} answers were sealed with the paper. Not published yet.` : key.changed.length ? `Answer key: <b class="leak">${key.changed.length} of ${key.published}</b> published answers differ from the sealed key: ${key.changed.map(esc).join(", ")}.` : `Answer key: <b class="ok">all ${key.published}</b> published answers are the ones sealed before the exam.`)
   } else if (entry) {
     opensAt = Number(BigInt(attr(entry, "opens_at_ms")))
     summary.push(`Open exam (no official seal), added by <span class="mono">${esc(entry.creator)}</span>.`)
@@ -212,8 +250,10 @@ async function check(examId, issuer, domainInput, paperText, RPC) {
     // every match on a withdrawn set: the paper was sealed but not used, so the exam itself was held on a clean one
     const caught = matched.length > 0 && matched.every((m) => m.q.withdrawn)
     const before = at < deadline
+    // which version of the paper the copy came from, when the paper was sealed in versions
+    const from = before ? traceSource(paper.filter((q) => q.ok && q.set), (q) => matched.some((m) => m.q === q)).map((s) => `<br><span class="muted">came from version ${esc(s.label ? `${s.label} (${s.set})` : s.set)}: ${s.held} of ${s.markers} differing questions</span>`).join("") : ""
     const verdict = !before ? `<span class="muted">too late</span>` : !paper.length ? `<span class="muted">waiting for the paper</span>` : caught ? `<span class="leak">CAUGHT ON WITHDRAWN PAPER: ${hits.map(esc).join(", ")}</span>${off}` : hits.length ? `<span class="leak">LEAK: ${hits.map(esc).join(", ")}</span>${off}` : `<span class="ok">no match</span>`
-    rows.push(`<tr><td class="mono">${esc(w.key.slice(0, 12))}…<br><span class="muted">${esc(w.creator.slice(0, 10))}…</span></td><td>${time(at)}<br><span class="muted">block ${BigInt(w.createdAt)}</span></td><td>${before ? "before" : "after"}</td><td>${verdict}</td></tr>`)
+    rows.push(`<tr><td class="mono">${esc(w.key.slice(0, 12))}…<br><span class="muted">${esc(w.creator.slice(0, 10))}…</span></td><td>${time(at)}<br><span class="muted">block ${BigInt(w.createdAt)}</span></td><td>${before ? "before" : "after"}</td><td>${verdict}${from}</td></tr>`)
   }
   return `<section>${summary.map((s) => `<p>${s}</p>`).join("")}</section>
     <section><h2 style="margin:0 0 8px;font-size:18px">Witnesses (${witnesses.length})</h2>${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Record</th><th>Sealed at</th><th></th><th>Verdict</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` : `<p class="muted">No witnesses yet.</p>`}</section>`

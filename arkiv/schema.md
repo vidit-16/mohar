@@ -52,6 +52,25 @@ For exams whose body isn't on Mohar (which today is all of them). An aspirant ad
 Payload: `{ v, title, notice? }`. Flags: `readonly`, `permissionlessExtension`. Expiry: start + 60 days.
 If several entries share an ID, the **first one created wins** and later ones are shown as conflicts. A late duplicate can't move the start time.
 
+### `key_reveal`: the exam body, whenever it publishes its answer key
+
+Only for exams whose `paper_commit` payload carries `keys` (one seal per answer: `sha256(salt | "key" | normaliseAnswer(answer))`, with the count in the `n_key` attribute).
+
+| attribute | type |
+|---|---|
+| `project`, `type`, `exam_id`, `set_code` | str |
+
+Payload: `{ v, salts, answers }`. Each answer is checked against its seal. If a set has several (a revised key), the latest is shown, and every answer in it is still checked against the one seal made before the exam, so a changed answer is visible. `normaliseAnswer` = NFKC, lowercase, runs of non letter/digit/mark to a space; unlike `normalise` it keeps a leading number, because "4" is an answer.
+
+### `custody` and `custody_reveal`: the exam body, each time the paper changes hands
+
+| record | attributes | payload |
+|---|---|---|
+| `custody` | `project`, `type`, `exam_id` str; `step` i32 | `{ v, commit }` where `commit = sha256(salt | "custody" | holder | sets joined by ",")` |
+| `custody_reveal` | `project`, `type`, `exam_id` str | `{ v, entries: [{ step, salt, holder, sets }] }`, written with the paper reveal |
+
+Only the seal is public before the exam, so the block gives the handoff its time and nobody learns the route. A holder is a role or office, never a person's name. After the reveal an entry counts only if it hashes to its seal; if a step was written twice, the earlier seal stands.
+
 ### `witness`: anyone, from a throwaway browser wallet
 
 | attribute | type |
@@ -102,6 +121,8 @@ Live updates use `watchEntityEvents` on a `webSocket()` transport with no `fromB
 - A witness is **before** if its block time is earlier than the deadline. Self-reported times are never used.
 - A witness question **matches** official question *k* if `sha256(normalise(q))` equals `sha256(normalise(revealed_k))` **and** `sha256(salt_k | normalise(revealed_k))` equals sealed commit *k*.
 - A witness question is **one word off** official question *k* (same seal check) if the two share a `near` fingerprint, or the full hash of one, cut to 8 bytes, is a fingerprint of the other. That covers one changed, missing or added word. It counts as a match and is always labelled as one word off.
+- **Versions.** A `reveal` may carry `version_of` (the set code it is a version of) and `label` (for example "Hindi" or "South region"). The same question number in every version is one question, so it is counted once. The questions that are not word for word the same in every version tell them apart: a report **came from** the version that holds the most of those it matched, when one version clearly leads. Both attributes stay off chain until the reveal.
+- **Custody.** Given the earliest report that held the paper, a holder is ruled out if its handoff was sealed after that report, or (when the report was traced to a version) if it never held that version. What is left is who could have been the source. It never names a person.
 - Open exams have no reveal, so the checker pastes the official paper (published after every major exam). It's hashed and compared on their device; nothing is written.
 
 `normalise` = NFKC, lowercase, strip a leading question number, collapse every run of non letter/digit/mark characters to a space. `\p{M}` keeps Devanagari matras, so मोहर and मेहर stay different.
