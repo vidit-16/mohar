@@ -2,9 +2,10 @@ import { type Entity, ExpirationTime, jsonToPayload, type PublicArkivClient, typ
 import { bytes32, i32, str, u64 } from "@arkiv-network/sdk/attr"
 import { and, eq } from "@arkiv-network/sdk/query"
 import type { Address, Hex } from "viem"
-import { type BankCommitPayload, type BankRevealPayload, type BankSecrets, type BankSpec, checkPick, pickFromBank } from "./bank"
+import { type BankCommitPayload, type BankRevealPayload, type BankSecrets, type BankSpec, checkPick, judgeBank, pickFromBank } from "./bank"
 import { commitHash, randomSalt, rootHash } from "./hash"
-import { createBurned, DAY_MS, PROJECT, type Row, sameAddr } from "./mohar"
+import { blockTimeMs, createBurned, DAY_MS, PROJECT, type Row, sameAddr } from "./mohar"
+import { deadlineOf } from "./rules"
 
 // DRAFT: the chain side of the sealed question bank (see bank.ts). Two record types, both written by the exam body:
 //   bank_commit: one per section, sealed before the pick block
@@ -86,5 +87,13 @@ export async function verifyBank(reader: PublicArkivClient, examId: string, issu
   const named = /^\d+$/.test(first) ? BigInt(first) : undefined
   if (named === undefined || (await reader.getBlockNumber()) <= named) return { state: "waiting" as const, pickBlock: named, commits }
   const block = await reader.getBlock({ blockNumber: named })
-  return { state: "picked" as const, pickBlock: named, blockHash: block.hash as Hex, commits, reveals, ...checkPick(examId, commits, reveals, block.hash as Hex) }
+  const checked = checkPick(examId, commits, reveals, block.hash as Hex)
+  // reports are judged against the picked paper: before the exam starts, or before the paper was opened if that came first
+  const witnesses = reveals.length ? await rows(reader, examId, "witness") : []
+  const times = new Map<bigint, number>()
+  for (const b of new Set([...reveals, ...witnesses].map((r) => r.createdAt))) times.set(b, await blockTimeMs(reader, b))
+  const opensAtMs = Number(commits[0].attrs.opens_at_ms)
+  const openedMs = reveals.length ? Math.min(...reveals.map((r) => times.get(r.createdAt)!)) : undefined
+  const reports = judgeBank(checked.paper, witnesses, (b) => times.get(b)!, deadlineOf(opensAtMs, openedMs), named)
+  return { state: "picked" as const, pickBlock: named, blockHash: block.hash as Hex, commits, reveals, opensAtMs, reportCount: witnesses.length, reports, ...checked }
 }

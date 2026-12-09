@@ -5,7 +5,7 @@ import { useChain } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { verifyBank } from "../lib/bankChain"
 import { liveClient } from "../lib/mohar"
-import { EXPLORER, fmtDuration } from "./format"
+import { EXPLORER, fmtDateTime, fmtDuration } from "./format"
 import { Empty, Spinner, Tag } from "./primitives"
 
 // DRAFT: the public page for a paper picked from a sealed question bank (see lib/bank.ts). Open it with ?bank=EXAM-ID.
@@ -188,6 +188,33 @@ export function BankPage({ examId, issuer, homeHref }: { examId: string; issuer:
           </section>
         )
       })}
+      {opened && (
+        <section className="card" data-testid="bank-reports">
+          <div className="card-head">
+            <h2>{t("bank.rep.title")}</h2>
+            <span className="muted small">{t("bank.rep.count", { n: result.reportCount })}</span>
+          </div>
+          {result.reports.length === 0 ? (
+            <p className="small muted">{t("bank.rep.none")}</p>
+          ) : (
+            <div className="paper">
+              {result.reports.map((v, i) => (
+                <div key={v.witness.key} className={`pq ${v.before ? "hit" : ""}`}>
+                  <span className="pq-n">{i + 1}</span>
+                  <span className="grow">
+                    {t("bank.rep.held", { n: v.matches.length, total: result.paper.filter((q) => q.sealed).length })}
+                    <span className="pq-ans">
+                      {fmtDateTime(v.witnessedAtMs)}
+                      <span className="tech-only"> · #{String(v.witness.createdAt)}</span>
+                    </span>
+                  </span>
+                  <Tag tone={v.before ? "danger" : "neutral"}>{v.beforePick ? t("bank.rep.prepick") : v.before ? t("bank.rep.early") : t("bank.rep.late")}</Tag>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       <p className="muted small">
         {t("bank.limit")} {t("bank.recheck")} <code>node verify/bank.mjs {examId}</code>
       </p>

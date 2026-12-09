@@ -1,6 +1,6 @@
 import { type Hex, hexToBigInt, sha256, stringToBytes } from "viem"
 import { commitHash, questionHash } from "./hash"
-import type { PaperQuestion, Row } from "./rules"
+import { judge, type PaperQuestion, type Row, type Verdict } from "./rules"
 
 // DRAFT: paper picked at the last minute from a sealed question bank.
 //
@@ -100,4 +100,17 @@ export function checkPick(examId: string, commits: Row[], reveals: Row[], blockH
     })
   }
   return { ok: sections.length > 0 && sections.every((s) => s.ok), pickBlock, sections, paper }
+}
+
+export type BankReport = Verdict & {
+  /** sealed at or before the pick block: the questions were out before the paper existed, so the bank itself leaked */
+  beforePick: boolean
+}
+
+// Reports judged against the picked paper. Only the ones that hold a picked question are returned, earliest first.
+export function judgeBank(paper: PaperQuestion[], witnesses: Row[], timeOf: (block: bigint) => number, deadlineMs: number, pickBlock: bigint): BankReport[] {
+  return [...witnesses]
+    .sort((a, b) => Number(a.createdAt - b.createdAt))
+    .map((w) => ({ ...judge(w, timeOf(w.createdAt), deadlineMs, paper), beforePick: w.createdAt <= pickBlock }))
+    .filter((v) => v.matches.length > 0)
 }

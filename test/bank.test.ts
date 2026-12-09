@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { Hex } from "viem"
-import { type BankSecrets, checkPick, pickFromBank, pickIndices, pickSeed } from "../src/lib/bank"
+import { type BankSecrets, checkPick, judgeBank, pickFromBank, pickIndices, pickSeed } from "../src/lib/bank"
 import { commitHash, questionHash } from "../src/lib/hash"
 import { judge, type Row } from "../src/lib/rules"
 // @ts-expect-error plain JS, no types: the standalone checker must agree with the app
@@ -121,6 +121,22 @@ describe("checking a pick", () => {
     expect(checkPick("E", split, reveal(HASH), HASH)).toMatchObject({ ok: false, pickBlock: undefined })
     const greedy = [{ ...commits[0], attrs: { ...commits[0].attrs, pick: 99 } }, commits[1]]
     expect(checkPick("E", greedy, reveal(HASH), HASH).ok).toBe(false)
+  })
+
+  it("judges reports against the picked paper, and marks the ones from before the pick", () => {
+    const { paper } = checkPick("E", commits, reveal(HASH), HASH)
+    const w = (key: string, at: bigint, qs: string[]) => row({ key: key as Hex, createdAt: at, json: { v: 1, hashes: qs.map(questionHash) } })
+    const unpicked = sections[0].questions.find((q) => !paper.some((p) => p.text === q))!
+    const reports = judgeBank(
+      paper,
+      [w("0xlate", 90n, [paper[0].text]), w("0xmid", 55n, [paper[1].text, paper[2].text]), w("0xpre", 40n, [paper[0].text, unpicked]), w("0xmiss", 45n, [unpicked])],
+      (b) => Number(b) * 1000,
+      60_000,
+      50n,
+    )
+    expect(reports.map((r) => [r.witness.key, r.matches.length, r.before, r.beforePick])).toEqual([["0xpre", 1, true, true], ["0xmid", 2, true, false], ["0xlate", 1, false, false]])
+    const bad = checkPick("E", commits, reveal(OTHER), HASH).paper
+    expect(judgeBank(bad, [w("0xa", 40n, bad.filter((q) => !q.sealed).map((q) => q.text))], () => 0, 1, 50n)).toEqual([])
   })
 
   it("lets the first reveal stand, and fails a section sealed twice", () => {
