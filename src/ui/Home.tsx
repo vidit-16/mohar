@@ -16,6 +16,9 @@ import { errText, fmtClock, fmtDuration, fmtWhen, REPO, shownTitle } from "./for
 import { Empty, Skeleton, Tag } from "./primitives"
 import { DEMO_EXAM, tourHref } from "./tourSteps"
 
+// a synthetic paper picked from a sealed bank on testnet, with an early report, an insider report and a late one
+const DEMO_BANK = "TEST-BANK-12090323"
+
 type Tab = "sealed" | "open"
 
 export function Home({ issuer, issuerName }: { issuer: Address; issuerName: string }) {
@@ -247,6 +250,9 @@ export function Home({ issuer, issuerName }: { issuer: Address; issuerName: stri
             </a>
             <a className="btn btn-secondary" href={examHref(DEMO_EXAM)}>
               {t("bodies.demo")} <ArrowRight size={16} />
+            </a>
+            <a className="btn btn-ghost" href={`?bank=${DEMO_BANK}`} data-testid="bank-link">
+              {t("bodies.bank")} <ArrowRight size={16} />
             </a>
           </div>
         </div>

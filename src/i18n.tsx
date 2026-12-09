@@ -104,6 +104,7 @@ const en = {
   "bodies.title": "For exam bodies",
   "bodies.lead": "Seal a paper with one command the night before, and reveal it with one more at the bell. No server to run, no vendor to trust.",
   "bodies.demo": "Open the demo exam",
+  "bodies.bank": "See a paper picked at the last minute",
 
   "footer.source": "Source",
   "footer.data": "Data model",
@@ -554,6 +555,7 @@ const hi: Record<Key, string> = {
   "bodies.title": "परीक्षा संस्थाओं के लिए",
   "bodies.lead": "एक रात पहले एक कमांड से पेपर सील करें, और घंटी पर एक और से खोलें। न सर्वर चलाना, न किसी वेंडर पर भरोसा।",
   "bodies.demo": "डेमो परीक्षा खोलें",
+  "bodies.bank": "आख़िरी पल में चुना गया पेपर देखें",
 
   "footer.source": "सोर्स",
   "footer.data": "डेटा मॉडल",
