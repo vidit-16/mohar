@@ -97,7 +97,7 @@ const normalise = (t) =>
 const sha = async (s) => "0x" + [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("")
 const nearPrints = async (t) => {
   const words = normalise(t).split(" ")
-  if (words.length < 8) return []
+  if (words.length < 8 || words.length > 400) return []
   const out = new Set()
   for (const [i, w] of words.entries()) if (!/\\p{N}/u.test(w)) out.add((await sha([...words.slice(0, i), ...words.slice(i + 1)].join(" "))).slice(2, 18))
   return [...out]

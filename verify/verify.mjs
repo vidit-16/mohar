@@ -54,7 +54,7 @@ export function traceSource(paper, held) {
 // full hash of one is a fingerprint of the other (a word missing or added).
 export const nearPrints = (t) => {
   const words = normalise(t).split(" ")
-  if (words.length < 8) return []
+  if (words.length < 8 || words.length > 400) return []
   return [...new Set(words.flatMap((w, i) => (/\p{N}/u.test(w) ? [] : [sha([...words.slice(0, i), ...words.slice(i + 1)].join(" ")).slice(2, 18)])))]
 }
 export const heldBy = (payload) => {

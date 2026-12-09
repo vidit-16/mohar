@@ -47,6 +47,8 @@ export const randomSalt = (): Hex => bytesToHex(crypto.getRandomValues(new Uint8
 export const NEAR = {
   /** questions shorter than this get no fingerprints: one word is too much of a short question */
   minWords: 8,
+  /** longer than this is not one question; without the limit a single huge line would cost its length squared to hash */
+  maxWords: 400,
   /** bytes kept from each hash */
   bytes: 8,
   /** most fingerprint text one report carries, in characters (16 per fingerprint) */
@@ -71,7 +73,7 @@ export function nearPrints(text: string): string[] {
   if (hit) return hit
   const words = norm.split(" ")
   const out = new Set<string>()
-  if (words.length >= NEAR.minWords) {
+  if (words.length >= NEAR.minWords && words.length <= NEAR.maxWords) {
     words.forEach((w, i) => {
       if (hasDigit.test(w)) return
       out.add(short(sha256(stringToBytes([...words.slice(0, i), ...words.slice(i + 1)].join(" ")))))

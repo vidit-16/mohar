@@ -24,6 +24,13 @@ describe("near fingerprints", () => {
     for (const f of nearPrints(Q)) expect(f).toMatch(/^[0-9a-f]{16}$/)
   })
 
+  it("skips a line too long to be one question", () => {
+    const words = Array.from({ length: 401 }, (_, i) => `w${"abcdefghij"[i % 10]}${"klmnopqrst"[Math.floor(i / 10) % 10]}x`.replace(/[0-9]/g, ""))
+    expect(nearPrints(words.join(" "))).toEqual([])
+    expect(standalone.nearPrints(words.join(" "))).toEqual([])
+    expect(nearPrints(words.slice(0, 400).join(" ")).length).toBeGreaterThan(0)
+  })
+
   it("never leaves a number out", () => {
     const withYear = "In 1857 who led the revolt against the company in Jhansi"
     expect(nearPrints(withYear)).toHaveLength(normalise(withYear).split(" ").length - 1)
@@ -136,6 +143,6 @@ describe("the standalone checkers agree with the app", () => {
     expect(body(page, "holds")).toBe(body(cli, "holds"))
     const held = (src: string) => src.match(/const heldBy = \(payload\) => \{\n([\s\S]*?)\n\}/)?.[1]
     expect(held(page)).toBe(held(cli))
-    expect(page).toContain("words.length < 8")
+    expect(page).toContain("words.length < 8 || words.length > 400")
   })
 })
