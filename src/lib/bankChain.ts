@@ -62,8 +62,11 @@ export async function revealBank(wallet: WalletArkivClient, reader: PublicArkivC
 
 const FIELDS = { key: true, creator: true, owner: true, createdAt: true, expiresAt: true, creationFlags: true, attributes: true, payload: true } as const
 
-async function rows(reader: PublicArkivClient, examId: string, type: string): Promise<Row[]> {
-  const res = await reader.select(FIELDS).where(and([eq("project", str(PROJECT)), eq("type", str(type)), eq("exam_id", str(examId))])).limit(200).fetch()
+async function rows(reader: PublicArkivClient, examId: string, by: { type: string } | { creator: Address }): Promise<Row[]> {
+  const where = [eq("project", str(PROJECT)), eq("exam_id", str(examId)), ...("type" in by ? [eq("type", str(by.type))] : [])]
+  let q = reader.select(FIELDS).where(and(where)).limit(200)
+  if ("creator" in by) q = q.createdBy(by.creator)
+  const res = await q.fetch()
   return res.entities.map((raw) => {
     const e = raw as unknown as Entity
     const attrs: Row["attrs"] = {}
@@ -80,16 +83,17 @@ async function rows(reader: PublicArkivClient, examId: string, type: string): Pr
 
 /** Everything anyone needs to check a pick: reads the public records and the pick block's hash, then runs checkPick. */
 export async function verifyBank(reader: PublicArkivClient, examId: string, issuer: Address) {
-  const mine = (list: Row[]) => list.filter((r) => sameAddr(r.creator, issuer))
-  const commits = mine(await rows(reader, examId, "bank_commit"))
-  const reveals = mine(await rows(reader, examId, "bank_reveal"))
+  // the exam body's records are read by who wrote them, so no flood of reports can crowd them out
+  const own = (await rows(reader, examId, { creator: issuer })).filter((r) => sameAddr(r.creator, issuer))
+  const commits = own.filter((r) => r.attrs.type === "bank_commit")
+  const reveals = own.filter((r) => r.attrs.type === "bank_reveal")
   const first = String(commits[0]?.attrs.pick_block)
   const named = /^\d+$/.test(first) ? BigInt(first) : undefined
   if (named === undefined || (await reader.getBlockNumber()) <= named) return { state: "waiting" as const, pickBlock: named, commits }
   const block = await reader.getBlock({ blockNumber: named })
   const checked = checkPick(examId, commits, reveals, block.hash as Hex)
   // reports are judged against the picked paper: before the exam starts, or before the paper was opened if that came first
-  const witnesses = reveals.length ? await rows(reader, examId, "witness") : []
+  const witnesses = reveals.length ? await rows(reader, examId, { type: "witness" }) : []
   const times = new Map<bigint, number>()
   for (const b of new Set([...reveals, ...witnesses].map((r) => r.createdAt))) times.set(b, await blockTimeMs(reader, b))
   const opensAtMs = Number(commits[0].attrs.opens_at_ms)

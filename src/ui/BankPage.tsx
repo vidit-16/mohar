@@ -5,7 +5,7 @@ import { useChain } from "../hooks/useChain"
 import { useT } from "../i18n"
 import { verifyBank } from "../lib/bankChain"
 import { liveClient } from "../lib/mohar"
-import { EXPLORER, fmtDateTime, fmtDuration } from "./format"
+import { errText, EXPLORER, fmtDateTime, fmtDuration } from "./format"
 import { Empty, Spinner, Tag } from "./primitives"
 
 // DRAFT: the public page for a paper picked from a sealed question bank (see lib/bank.ts). Open it with ?bank=EXAM-ID.
@@ -29,7 +29,7 @@ export function BankPage({ examId, issuer, homeHref }: { examId: string; issuer:
         setResult(r)
         setError(undefined)
       })
-      .catch((e: Error) => live && setError(e.message))
+      .catch((e: unknown) => live && setError(errText(e)))
       .finally(() => live && setDone(round))
     return () => {
       live = false
