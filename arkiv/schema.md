@@ -71,6 +71,29 @@ Payload: `{ v, salts, answers }`. Each answer is checked against its seal. If a 
 
 Only the seal is public before the exam, so the block gives the handoff its time and nobody learns the route. A holder is a role or office, never a person's name. After the reveal an entry counts only if it hashes to its seal; if a step was written twice, the earlier seal stands.
 
+### DRAFT: `bank_commit` and `bank_reveal`: a paper picked from a sealed bank
+
+Not live. Code in `src/lib/bank.ts`, `src/lib/bankChain.ts`, `src/ui/BankPage.tsx` (`?bank=EXAM-ID`), `scripts/bank.ts`, `verify/bank.mjs`.
+
+The exam body seals a bank of questions per section and names a future block. That block's hash picks the paper.
+
+| record | attributes | payload |
+|---|---|---|
+| `bank_commit` (one per section) | `project`, `type`, `exam_id`, `section` str; `n_q`, `pick` i32; `pick_block`, `opens_at_ms` u64; `root` bytes32 | `{ v, title, commits }`, one `sha256(salt | normalise(question))` per bank question |
+| `bank_reveal` (one per section) | `project`, `type`, `exam_id`, `section` str | `{ v, picked: [{ index, salt, question }] }`, in bank order |
+
+The pick: `seed = sha256(blockHash lowercase | exam_id | section)`; then a partial Fisher-Yates shuffle of positions `0..n_q-1`, where draw number `c` is the first 8 bytes of `sha256(seed | c)` as an integer, thrown away and redrawn if it falls in the uneven tail (so no position is favoured), reduced to the range still unpicked. The first `pick` positions, sorted, are the paper.
+
+A pick checks out only if all three hold for every section:
+
+1. the `bank_commit` block is before `pick_block` and the `bank_reveal` block is after it;
+2. the revealed positions are exactly the ones the hash picks, no more and no fewer;
+3. every revealed question hashes to its seal.
+
+The picked questions then form the paper, and reports are judged against it like any other paper. The unpicked questions are never revealed, so the bank can be used again only if the exam body accepts that the seals are public.
+
+Honest limit: this is as fair as the block hash is unpredictable. Whoever produces the pick block can try more than one and keep the hash they prefer. Tiramisu is a testnet with few producers; a real exam needs the hash to come from a network nobody involved controls.
+
 ### `witness`: anyone, from a throwaway browser wallet
 
 | attribute | type |

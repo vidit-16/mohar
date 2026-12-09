@@ -21,6 +21,7 @@
     "test:chain": "vitest run --config vitest.chain.config.ts",
     "test:e2e": "npm run build && playwright test",
     "seal": "tsx scripts/seal.ts",
+    "bank": "tsx scripts/bank.ts",
     "reveal": "tsx scripts/reveal.ts",
     "test:e2e:prod": "E2E_BASE_URL=https://mohar.live playwright test",
     "shots": "node scripts/screenshots.mjs",

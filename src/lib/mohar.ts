@@ -61,7 +61,7 @@ type Create = Parameters<WalletArkivClient["executeBatch"]>[0]["creates"] extend
 
 // Creates entities in as few transactions as fit (see packBatches), each one handing its entities to a dead
 // address in the same tx: readonly still lets the owner delete, so ownership is burned straight away.
-async function createBurned(wallet: WalletArkivClient, creates: Omit<Create, "salt">[], label: (i: number) => string) {
+export async function createBurned(wallet: WalletArkivClient, creates: Omit<Create, "salt">[], label: (i: number) => string) {
   const owner = wallet.account!.address
   const batches = packBatches(
     creates.map((c, i) => ({ c, i })),

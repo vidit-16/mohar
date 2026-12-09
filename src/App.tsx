@@ -6,6 +6,7 @@ import { useT } from "./i18n"
 import { LangProvider } from "./LangProvider"
 import { useLinkInterception, useSearch } from "./router"
 import { useTheme } from "./theme"
+import { BankPage } from "./ui/BankPage"
 import { Wordmark } from "./ui/brand"
 import { ExamPage } from "./ui/ExamPage"
 import { EXPLORER, REPO } from "./ui/format"
@@ -68,6 +69,8 @@ function Shell() {
             <p className="muted small">{trust.error}</p>
             <p className="muted small">{t("domain.failedHint")}</p>
           </Empty>
+        ) : params.get("bank") ? (
+          <BankPage key={params.get("bank")} examId={params.get("bank")!} issuer={trust.value.issuer} homeHref={home} />
         ) : examId ? (
           <ExamPage key={examId} examId={examId} issuer={trust.value.issuer} issuerName={trust.value.issuerName} source={trust.value.source} domain={trust.value.domain} homeHref={home} />
         ) : (
