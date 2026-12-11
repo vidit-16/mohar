@@ -12,7 +12,8 @@
       "properties": {
         "v": { "const": 1 },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-        "commits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/hash" }, "description": "sha256(salt + '|' + normalise(question)) per question, in paper order" }
+        "commits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/hash" }, "description": "sha256(salt + '|' + normalise(question)) per question, in paper order" },
+        "keys": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/hash" }, "description": "the sealed answer key, one hash per question in paper order; optional" }
       }
     },
     "reveal": {
@@ -41,7 +42,79 @@
       "additionalProperties": false,
       "properties": {
         "v": { "const": 1 },
-        "hashes": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/hash" }, "description": "sha256(normalise(question)) per question held" }
+        "hashes": { "type": "array", "minItems": 1, "maxItems": 500, "items": { "$ref": "#/$defs/hash" }, "description": "sha256(normalise(question)) per question held" },
+        "near": { "type": "string", "pattern": "^[0-9a-f]+$", "description": "packed short fingerprints that let a copy with one wrong word still match; optional" }
+      }
+    },
+    "key_reveal": {
+      "type": "object",
+      "required": ["v", "salts", "answers"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "salts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/hash" } },
+        "answers": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
+    "custody": {
+      "type": "object",
+      "required": ["v", "commit"],
+      "additionalProperties": false,
+      "properties": { "v": { "const": 1 }, "commit": { "$ref": "#/$defs/hash" } }
+    },
+    "custody_reveal": {
+      "type": "object",
+      "required": ["v", "entries"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "entries": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["step", "salt", "holder", "sets"],
+            "additionalProperties": false,
+            "properties": {
+              "step": { "type": "integer", "minimum": 1 },
+              "salt": { "$ref": "#/$defs/hash" },
+              "holder": { "type": "string", "minLength": 2, "description": "a role or office, never a person's name" },
+              "sets": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        }
+      }
+    },
+    "bank_commit": {
+      "type": "object",
+      "required": ["v", "title", "commits"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "commits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/hash" } }
+      }
+    },
+    "bank_reveal": {
+      "type": "object",
+      "required": ["v", "picked"],
+      "additionalProperties": false,
+      "properties": {
+        "v": { "const": 1 },
+        "picked": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["index", "salt", "question"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "type": "integer", "minimum": 0 },
+              "salt": { "$ref": "#/$defs/hash" },
+              "question": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
       }
     }
   }

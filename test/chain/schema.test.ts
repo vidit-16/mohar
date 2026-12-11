@@ -10,7 +10,9 @@ describe("every mohar-v1 payload on Tiramisu matches the published JSON schema",
   const ajv = new Ajv2020({ strict: false })
   ajv.addSchema(schema, "mohar")
 
-  it.each(["paper_commit", "reveal", "open_exam", "witness"])("%s", async (type) => {
+  // the core records must exist; the rest come from short-lived test exams, so none on chain is fine
+  const core = ["paper_commit", "reveal", "open_exam", "witness"]
+  it.each([...core, "key_reveal", "custody", "custody_reveal", "bank_commit", "bank_reveal"])("%s", async (type) => {
     const validate = ajv.getSchema(`mohar#/$defs/${type}`)!
     let page = await publicClient().select({ key: true, payload: true }).where(and([eq("project", str(PROJECT)), eq("type", str(type))])).limit(200).fetch()
     let checked = 0
@@ -23,6 +25,6 @@ describe("every mohar-v1 payload on Tiramisu matches the published JSON schema",
       if (!page.hasNextPage()) break
       page = await page.next()
     }
-    expect(checked).toBeGreaterThan(0)
+    if (core.includes(type)) expect(checked).toBeGreaterThan(0)
   })
 })
